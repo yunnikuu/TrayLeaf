@@ -42,6 +42,7 @@
     "Version111Tests.cs",
     "Version112Tests.cs",
     "Version113Tests.cs",
+    "Version120Tests.cs",
     "asInvoker.manifest",
     "run-100-dialog-tests.ps1",
     "run-100-download-tests.ps1",
@@ -54,6 +55,7 @@
     "run-111-tests.ps1",
     "run-112-tests.ps1",
     "run-113-tests.ps1",
+    "run-120-tests.ps1",
     "run-appearance-tests.ps1",
     "run-close-layout-tests.ps1",
     "run-fix2-native-tests.ps1",
@@ -106,45 +108,46 @@
     "run-ui-tests.ps1"
   ],
   "release_changes": {
-    "base_version": "1.1.2",
-    "commit_title": "Fix v1.1.3 UI interactions and login-only silent startup with existing-window activation",
-    "commit_title_zh": "修复 v1.1.3 界面交互，并限定静默自启动及支持快捷方式唤起已有窗口",
+    "base_version": "1.2.0",
+    "commit_title": "Protect work apps and improve operation history in v1.2.5",
+    "commit_title_zh": "v1.2.5：保护办公应用，优化执行历史",
     "changes": [
       {
         "path": "app.manifest",
         "kind": "file",
         "status": "modified",
-        "change": "Advance application identity to v1.1.3.",
-        "change_zh": "将应用版本标识升级为 v1.1.3。"
+        "change": "Update the Windows application identity to 1.2.5.",
+        "change_zh": "将 Windows 应用版本标识更新为 1.2.5。"
       },
       {
         "path": "installer",
         "kind": "directory",
         "status": "modified",
-        "change": "Publish v1.1.3 while retaining upgrade and same-version reinstall behavior.",
-        "change_zh": "发布 v1.1.3 安装程序，保留覆盖升级与同版本重新安装。"
-      },
-      {
-        "path": "source-export.json",
-        "kind": "file",
-        "status": "modified",
-        "change": "Include active v1.1.3 behavioral regression tests and bilingual release summaries.",
-        "change_zh": "纳入 v1.1.3 行为回归测试与中英双语发布摘要。"
+        "change": "Set MSI product and release versions to 1.2.5; keep the upgrade identity.",
+        "change_zh": "将 MSI 产品与发布版本更新为 1.2.5，沿用升级标识。"
       },
       {
         "path": "src",
         "kind": "directory",
         "status": "modified",
-        "change": "Complete unlinked-profile localization, require explicit dropdown confirmation, unify solid dialog surfaces and proportions, show versioned update badges with a single About action, and remove misleading mouse-focus and dotted frames. Limit silent startup to enabled logon startup; manual launch shows the window and repeated shortcuts activate the existing instance before elevation.",
-        "change_zh": "补全未关联配置的多语言显示，下拉框仅显式确认后应用，统一纯色弹窗底色和比例，更新角标显示版本且关于页仅保留一个更新操作按钮，修复鼠标焦点伪选中框及黑色虚线框。 静默启动仅作用于已启用的开机自启动；手动打开显示窗口，再次打开快捷方式在提权前唤起已有实例。"
+        "change": "Improve automation readability with a theme-aware translucent panel, protect work apps and require consent for force close. Group and expire history, scope pending restores to the current session, retain one previous remainder, add panel transparency controls and streamline gradient picking.",
+        "change_zh": "自动化页面新增随主题变化的半透明面板，保护办公应用并改进强制关闭确认；历史分栏分页、支持保留期限。待恢复列表仅累计本次启动的关闭操作，剩余项目单独保留一次。面板透明度可调，渐变取色更流畅。"
       },
       {
         "path": "tests",
         "kind": "directory",
         "status": "modified",
-        "change": "Cover outside-dismiss cancellation, same-profile reapplication, localized sentinel labels, opaque dialog geometry, one-action update flows and keyboard/mouse focus visuals. Add a 16-case launch policy and real cross-process reactivation regression fixture.",
-        "change_zh": "覆盖框外取消、同配置重复读取、多语言未关联项、纯色弹窗布局、单按钮更新流程及键鼠焦点显示。 新增 16 项启动策略及真实跨进程窗口唤起回归验证。"
+        "change": "Verify automation panel coverage, readability and transparency, restore-session boundaries, operation history, consent, work-app protection and gradient updates.",
+        "change_zh": "验证自动化面板覆盖范围、文字对比度与透明度；覆盖恢复会话边界、历史导航、授权确认、办公类保护和渐变更新。"
+      },
+      {
+        "path": "source-export.json",
+        "kind": "file",
+        "status": "modified",
+        "change": "Update bilingual top-level commit notes for this release.",
+        "change_zh": "更新本版中英双语顶层提交说明。"
       }
     ]
   }
 }
+
