@@ -32,6 +32,7 @@ namespace TrayLeaf {
   [DllImport("kernel32.dll")]static extern bool VirtualFreeEx(IntPtr h,IntPtr addr,UIntPtr size,uint type);
   [DllImport("kernel32.dll",SetLastError=true)]static extern bool ReadProcessMemory(IntPtr h,IntPtr addr,byte[] buffer,int size,out IntPtr read);
   [DllImport("kernel32.dll",SetLastError=true)]static extern bool IsProcessCritical(IntPtr h,out bool critical);
+  internal static bool KnownNonCritical(IntPtr handle){try{bool critical;return IsProcessCritical(handle,out critical)&&!critical;}catch(EntryPointNotFoundException){return false;}}
   [DllImport("shell32.dll")]static extern int Shell_NotifyIconGetRect(ref ICONID id,out RECT rect);
   [DllImport("shell32.dll")]static extern int SHGetKnownFolderPath(ref Guid id,uint flags,IntPtr token,out IntPtr path);
   public static uint Pid(IntPtr h){uint id;GetWindowThreadProcessId(h,out id);return id;}

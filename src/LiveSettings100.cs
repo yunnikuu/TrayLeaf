@@ -5,32 +5,150 @@ namespace TrayLeaf {
   void Setup100(){NativeBackdrop.Attach(w);SetupAssociations();Click("ManageNamesButton",ManageNames);linkedSwitch=Get<CheckBox>("LinkProfilesInput");closePrompt=Get<CheckBox>("CloseWindowPromptInput");UpdateLinkedSwitch();closePrompt.IsChecked=Setting("closeWindowPrompt",true);
    startupAuto=Get<CheckBox>("AutoStartInput").IsChecked==true;startupAdmin=Get<CheckBox>("RunAsAdminInput").IsChecked==true;
    Get<ComboBox>("WindowStyleInput").SelectedIndex=WindowStylePreference.IndexFromStored((int)Number("windowStyle",0,0,3));Get<TextBox>("GradientStart").Text=db.Get("gradientStart","#182433");Get<TextBox>("GradientEnd").Text=db.Get("gradientEnd","#314D64");styleReady=true;
+   SetupGradientEditor();
    Click("GradientStartPick",()=>PickGradient("GradientStart"));Click("GradientEndPick",()=>PickGradient("GradientEnd"));
-   Get<ComboBox>("WindowStyleInput").SelectionChanged+=delegate{PreviewAppearance();};foreach(string n in new[]{"GradientStart","GradientEnd"})Get<TextBox>(n).TextChanged+=delegate{ApplyWindowStyle();ScheduleLiveSettings();};
+   Get<ComboBox>("WindowStyleInput").SelectionChanged+=delegate{PreviewAppearance();};
    liveTimer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(220)};liveTimer.Tick+=delegate{liveTimer.Stop();SaveLiveSettings();};
    foreach(string n in new[]{"ConfirmCloseInput","ConfirmHideInput","ConfirmForceInput","ShowCandidates","MinimizeToTray","LaunchHidden","AutoStartInput","RunAsAdminInput","AutoCheckUpdateInput","LinkProfilesInput","CloseWindowPromptInput"}){var c=Get<CheckBox>(n);c.Checked+=delegate{ScheduleLiveSettings();};c.Unchecked+=delegate{ScheduleLiveSettings();};}
    foreach(string n in new[]{"FontFamilyInput","ThemeInput","AccentInput","WindowTintInput","LanguageInput","WindowStyleInput"})Get<ComboBox>(n).SelectionChanged+=delegate{ScheduleLiveSettings();};
    foreach(string n in new[]{"FontScaleInput","RadiusInput","BackgroundOpacity","BackgroundBlur"})Get<Slider>(n).ValueChanged+=delegate{ScheduleLiveSettings();};Get<TextBox>("BackgroundPath").TextChanged+=delegate{PreviewAppearance();ScheduleLiveSettings();};
-   Get<Button>("SettingsProfiles").Click+=delegate{RefreshProfileLinks();};SetupAbout100();ApplyWindowStyle();liveReady=true;
-   w.Closed+=delegate{liveTimer.Stop();if(updateDownload!=null)updateDownload.Cancel();};
+   Get<Button>("SettingsProfiles").Click+=delegate{RefreshProfileLinks();};SetupAbout100();PreviewAppearance();liveReady=true;
+   w.Closed+=delegate{FlushPalettePoint();FlushGradientPreferences();liveTimer.Stop();if(updateDownload!=null)updateDownload.Cancel();};
   }
   void ScheduleLiveSettings(){if(!liveReady||initializing||liveSaving)return;liveSettingsVisit=pageVisit;liveTimer.Stop();liveTimer.Start();}
   void SaveLiveSettings(){if(!liveReady||initializing||liveSaving)return;liveTimer.Stop();liveSaving=true;bool priorCandidates=Setting("candidates",false);try{SaveSettings();if(priorCandidates!=Setting("candidates",false)&&!demo){rescanAfterSettings=true;w.Dispatcher.BeginInvoke(new Action(RefreshLiveRecognition));}startupAuto=Get<CheckBox>("AutoStartInput").IsChecked==true;startupAdmin=Get<CheckBox>("RunAsAdminInput").IsChecked==true;VisitStatus(liveSettingsVisit,"设置已即时生效并自动保存");}catch(Exception ex){Get<CheckBox>("AutoStartInput").IsChecked=startupAuto;Get<CheckBox>("RunAsAdminInput").IsChecked=startupAdmin;editClose=closeKey;editRestore=restoreKey;Get<TextBox>("CloseHotkeyInput").Text=closeKey.ToString();Get<TextBox>("RestoreHotkeyInput").Text=restoreKey.ToString();Error(new InvalidOperationException("设置未能生效，失败项已还原："+ex.Message,ex));}finally{liveSaving=false;}}
   void RefreshLiveRecognition(){if(!rescanAfterSettings||busy||demo)return;rescanAfterSettings=false;Refresh();}
-  void UpdateLinkedSwitch(){var toggle=Get<CheckBox>("LinkProfilesInput");if(toggle==null)return;bool old=liveSaving;liveSaving=true;try{toggle.IsChecked=db.LinkedProfilesEnabled;toggle.IsEnabled=!db.HasActiveAssociations;toggle.ToolTip=db.HasActiveAssociations?"有关联启动规则生效，关联配置自动启用":null;}finally{liveSaving=old;}}
+  void UpdateLinkedSwitch(){var toggle=Get<CheckBox>("LinkProfilesInput");if(toggle==null)return;bool old=liveSaving;liveSaving=true;try{toggle.IsChecked=db.LinkedProfilesEnabled;}finally{liveSaving=old;}}
   void RefreshProfileLinks(){var host=Get<StackPanel>("ProfileLinksHost");if(host==null)return;host.Children.Clear();var closes=db.ListSets("profile_close");if(closes.Count==0){host.Children.Add(FeatureUi.Label("暂无关闭配置，可在当前程序页保存配置",true));return;}foreach(var close in closes){long id=close.Id;var grid=new Grid{Margin=new Thickness(0,12,0,8)};grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});var label=FeatureUi.Label(close.Name,false);label.Tag="UserText";label.VerticalAlignment=VerticalAlignment.Center;grid.Children.Add(label);var options=db.ListSets("profile_restore");var none=new SavedSet{Id=0,Kind="unlinked",Name="不关联"};options.Insert(0,none);var combo=new ComboBox{ItemsSource=options,ItemTemplate=w.Resources["SavedCollectionLabel"] as DataTemplate,Margin=new Thickness(12,0,0,0)};combo.SelectedItem=options.FirstOrDefault(x=>x.Id==db.LinkedRestoreProfile(id))??none;ConfigureProfileSelection(combo,delegate{var restore=combo.SelectedItem as SavedSet;if(restore==null)return;Guard(delegate{if(restore.Id==0)db.Execute("DELETE FROM profile_links WHERE close_id=?",id.ToString());else db.LinkProfiles(id,restore.Id);Status("配置关联已更新");});});Grid.SetColumn(combo,1);grid.Children.Add(combo);host.Children.Add(grid);}}
-  void RememberLinkedRestore(){if(!db.LinkedProfilesEnabled){pendingRestoreProfile=0;return;}var selected=Get<ComboBox>("CloseProfileCombo").SelectedItem as SavedSet;pendingRestoreProfile=selected==null?0:db.LinkedRestoreProfile(selected.Id);}
-  void ApplyPendingRestore(){if(pendingRestoreProfile==0)return;long id=pendingRestoreProfile;pendingRestoreProfile=0;loadingCollections=true;try{var combo=Get<ComboBox>("RestoreProfileCombo");combo.SelectedItem=combo.Items.Cast<SavedSet>().FirstOrDefault(x=>x.Id==id);}finally{loadingCollections=false;}if(Get<ComboBox>("RestoreProfileCombo").SelectedItem!=null)ApplyProfile("restore");}
   void HandleMainClose(object sender,CancelEventArgs e){if(exiting)return;e.Cancel=true;if(busy){Status("操作仍在进行中，完成后可退出；现在可最小化到托盘");w.Hide();return;}if(liveTimer!=null&&liveTimer.IsEnabled)SaveLiveSettings();bool minimize=Setting("closeWindowMinimize",true);if(Setting("closeWindowPrompt",true)){
     var d=CloseWindowDialog.Build(w);var choice=(CloseWindowChoice)d.Tag;d.ShowDialog();if(!choice.Minimize.HasValue)return;minimize=choice.Minimize.Value;db.Set("closeWindowMinimize",minimize?"1":"0");if(choice.Suppress.IsChecked==true){db.Set("closeWindowPrompt","0");if(closePrompt!=null)closePrompt.IsChecked=false;}
    }if(minimize)w.Hide();else{exiting=true;w.Dispatcher.BeginInvoke(new Action(Exit));}}
-  void PickGradient(string input){using(var picker=new System.Windows.Forms.ColorDialog{FullOpen=true}){Color color;if(TryColor(Get<TextBox>(input).Text,out color))picker.Color=System.Drawing.Color.FromArgb(color.R,color.G,color.B);var helper=new System.Windows.Forms.NativeWindow();helper.AssignHandle(new System.Windows.Interop.WindowInteropHelper(w).Handle);try{if(picker.ShowDialog(helper)==System.Windows.Forms.DialogResult.OK)Get<TextBox>(input).Text=String.Format("#{0:X2}{1:X2}{2:X2}",picker.Color.R,picker.Color.G,picker.Color.B);}finally{helper.ReleaseHandle();}}}
-  static bool TryColor(string input,out Color color){color=Colors.Transparent;try{if(!System.Text.RegularExpressions.Regex.IsMatch(input??"","^#[0-9a-fA-F]{6}$"))return false;color=(Color)ColorConverter.ConvertFromString(input);return true;}catch{return false;}}
-  static double Contrast(Color a,Color b){Func<byte,double> channel=value=>{double x=value/255.0;return x<=.04045?x/12.92:Math.Pow((x+.055)/1.055,2.4);};Func<Color,double> light=c=>.2126*channel(c.R)+.7152*channel(c.G)+.0722*channel(c.B);double x1=light(a),x2=light(b);return (Math.Max(x1,x2)+.05)/(Math.Min(x1,x2)+.05);}
-  void ApplyWindowStyle(){var popup=w.Resources["Surface"] as SolidColorBrush;if(popup!=null){var color=popup.Color;color.A=255;var solid=new SolidColorBrush(color);solid.Freeze();w.Resources["PopupSurface"]=solid;w.Resources["StatusSurface"]=solid;}if(!styleReady)return;var input=Get<ComboBox>("WindowStyleInput");bool competing=Get<ComboBox>("WindowTintInput").SelectedIndex>0||!String.IsNullOrWhiteSpace(Get<TextBox>("BackgroundPath").Text);input.IsEnabled=!competing;int style=competing?0:WindowStylePreference.StoredFromIndex(input.SelectedIndex);Get<ComboBox>("WindowTintInput").IsEnabled=style==0;Get<Button>("ChooseBackgroundButton").IsEnabled=style==0;Get<StackPanel>("GradientOptions").Visibility=style==3?Visibility.Visible:Visibility.Collapsed;
-   if(style==3){Color a,b;if(!TryColor(Get<TextBox>("GradientStart").Text,out a)||!TryColor(Get<TextBox>("GradientEnd").Text,out b)){Status("渐变色号需为 #RRGGBB，输入完成后自动生效");return;}bool dark=ThemeManager.IsDark(Get<ComboBox>("ThemeInput").SelectedIndex.ToString());var baseColor=(Color)ColorConverter.ConvertFromString(dark?"#151B1A":"#F3F6F5");var text=((SolidColorBrush)w.Resources["Text"]).Color;var muted=((SolidColorBrush)w.Resources["Muted"]).Color;double amount=.42;while(amount>.02&&(Contrast(ThemeManager.Blend(a,baseColor,amount),text)<4.5||Contrast(ThemeManager.Blend(a,baseColor,amount),muted)<4.5||Contrast(ThemeManager.Blend(b,baseColor,amount),text)<4.5||Contrast(ThemeManager.Blend(b,baseColor,amount),muted)<4.5))amount-=.02;a=ThemeManager.Blend(a,baseColor,amount);b=ThemeManager.Blend(b,baseColor,amount);var gradient=new LinearGradientBrush(a,b,35);gradient.Freeze();w.Resources["Canvas"]=gradient;w.Resources["Sidebar"]=gradient;}
-   bool glass=style==1;Get<TextBlock>("StyleConflictNote").Text=UiLanguage.Text(glass?"本样式对GPU性能与占用较高 推荐使用默认样式":"窗口样式与窗口背景主题色、自定义背景图片互斥；恢复默认后可切换");w.Resources["GlassEnabled"]=glass;Get<Border>("BackgroundVeil").Opacity=glass?0:.55;Get<TextBlock>("GlassSystemNote").Visibility=Visibility.Collapsed;
-   if(glass){foreach(string key in new[]{"Canvas","Sidebar","Surface","Subtle","Hover"}){var original=w.Resources[key] as SolidColorBrush;if(original==null)continue;Color tint=original.Color;tint.A=(byte)(key=="Canvas"?30:key=="Sidebar"?55:key=="Surface"?78:70);var brush=new SolidColorBrush(tint);brush.Freeze();w.Resources[key]=brush;}w.Resources["Muted"]=ThemeManager.Brush(ThemeManager.IsDark(Get<ComboBox>("ThemeInput").SelectedIndex.ToString())?"#DCE8E0":"#293C33");}
+  string gradientStop;bool syncingGradient;
+  void SetupGradientEditor(){
+   SetupColorField();
+   var slider=Get<Slider>("GradientTransparency");slider.Value=Number("gradientTransparency",9,0,80);
+   var panels=Get<Slider>("PanelTransparency");panels.Value=Number("panelTransparency",12,0,100);
+   gradientSaveTimer=new DispatcherTimer(DispatcherPriority.Background,w.Dispatcher){Interval=TimeSpan.FromMilliseconds(300)};
+   gradientSaveTimer.Tick+=delegate{if(!Get<Border>("GradientMixer").IsMouseCaptureWithin&&!slider.IsMouseCaptureWithin&&!panels.IsMouseCaptureWithin)FlushGradientPreferences();};
+   panels.ValueChanged+=delegate{UpdatePanelLayers(panels.Value);QueueGradientPreference("panelTransparency",panels.Value.ToString(CultureInfo.InvariantCulture));};
+   slider.ValueChanged+=delegate{UpdateGradientCanvas();QueueGradientPreference("gradientTransparency",slider.Value.ToString(CultureInfo.InvariantCulture));};
+   foreach(string channel in new[]{"Red","Green","Blue"})Get<Slider>("Gradient"+channel).ValueChanged+=delegate{
+    if(syncingGradient||gradientStop==null)return;
+    Get<TextBox>(gradientStop).Text=String.Format("#{0:X2}{1:X2}{2:X2}",(int)Get<Slider>("GradientRed").Value,(int)Get<Slider>("GradientGreen").Value,(int)Get<Slider>("GradientBlue").Value);
+   };
+   var palette=Get<WrapPanel>("GradientPalette");
+   foreach(string hex in new[]{"#182433","#314D64","#256B63","#669786","#426D9A","#8277AA","#B87776","#D9B77C","#E6EBEF"}){
+    string value=hex;Color color;TryColor(value,out color);
+    var b=new Button{ToolTip=value,Margin=new Thickness(0,0,5,4),Padding=new Thickness(4),MinWidth=28,MinHeight=28,Content=new Border{Width=18,Height=18,CornerRadius=new CornerRadius(4),Background=new SolidColorBrush(color)}};
+    System.Windows.Automation.AutomationProperties.SetName(b,value);
+    b.Click+=delegate{if(gradientStop!=null)Get<TextBox>(gradientStop).Text=value;};palette.Children.Add(b);
+   }
+   foreach(string name in new[]{"GradientStart","GradientEnd"}){
+    string stop=name;var input=Get<TextBox>(stop);
+    input.TextChanged+=delegate{Color valid;if(!TryColor(input.Text,out valid)){if(canvasRamp!=null)Status("渐变色号需为 #RRGGBB，输入完成后自动生效");return;}RenderGradientStop(stop);UpdateGradientCanvas();QueueGradientPreference(stop=="GradientStart"?"gradientStart":"gradientEnd",input.Text);};RenderGradientStop(stop);
+   }
+  }
+  DispatcherTimer gradientSaveTimer;
+  readonly System.Collections.Generic.Dictionary<string,string> gradientEdits=new System.Collections.Generic.Dictionary<string,string>();
+  void QueueGradientPreference(string key,string value){
+   if(!liveReady||liveSaving)return;gradientEdits[key]=value;gradientSaveTimer.Stop();gradientSaveTimer.Start();
+  }
+  void FlushGradientPreferences(){
+   if(gradientSaveTimer!=null)gradientSaveTimer.Stop();if(gradientEdits.Count==0)return;
+   Guard(delegate{foreach(var kv in gradientEdits)db.Set(kv.Key,kv.Value);gradientEdits.Clear();});
+  }
+  void RenderGradientStop(string stop){
+   Color c;if(!TryColor(Get<TextBox>(stop).Text,out c))return;
+   Get<Border>(stop+"Swatch").Background=new SolidColorBrush(c);
+   if(gradientStop!=stop)return;
+   syncingGradient=true;try{Get<Slider>("GradientRed").Value=c.R;Get<Slider>("GradientGreen").Value=c.G;Get<Slider>("GradientBlue").Value=c.B;SyncColorField(c);}finally{syncingGradient=false;}
+  }
+  void PickGradient(string input){
+   FlushPalettePoint();gradientStop=gradientStop==input?null:input;
+   Get<Border>("GradientMixer").Visibility=gradientStop==null?Visibility.Collapsed:Visibility.Visible;
+   foreach(string stop in new[]{"GradientStart","GradientEnd"})Get<Button>(stop+"Pick").SetResourceReference(Control.BorderBrushProperty,gradientStop==stop?"Accent":"Line");
+   if(gradientStop!=null)RenderGradientStop(gradientStop);
+  }
+  static bool TryColor(string input,out Color color){uint n;color=Colors.Transparent;
+   if(input==null||input.Length!=7||input[0]!='#'||!UInt32.TryParse(input.Substring(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out n))return false;
+   color=Color.FromRgb((byte)(n>>16),(byte)(n>>8),(byte)n);return true;
+  }
+  static readonly double[] srgbLight=Enumerable.Range(0,256).Select(n=>{double x=n/255d;return x<=.04045?x/12.92:Math.Pow((x+.055)/1.055,2.4);}).ToArray();
+  static double Lightness(Color c){return .2126*srgbLight[c.R]+.7152*srgbLight[c.G]+.0722*srgbLight[c.B];}
+  static double Contrast(Color a,Color b){double x=Lightness(a),y=Lightness(b);return (Math.Max(x,y)+.05)/(Math.Min(x,y)+.05);}
+  static Color LightGradientColor(Color color){
+   // Preserve a little more hue after blending into the light canvas, not more glare.
+   double l=.2126*color.R+.7152*color.G+.0722*color.B;
+   Func<byte,byte> tint=x=>(byte)Math.Max(0,Math.Min(255,Math.Round(l+(x-l)*1.20)));
+   return Color.FromRgb(tint(color.R),tint(color.G),tint(color.B));
+  }
+  LinearGradientBrush canvasRamp;bool rampDark;Color rampText,rampMuted,rampBase;
+  void UpdateGradientCanvas(){
+   if(canvasRamp==null)return;
+   Color a,b;bool startOk=TryColor(Get<TextBox>("GradientStart").Text,out a),endOk=TryColor(Get<TextBox>("GradientEnd").Text,out b);
+   // While typing an incomplete hex value, keep that stop's last valid color.
+   if(startOk)lastStart=a;if(endOk)lastEnd=b;a=lastStart;b=lastEnd;
+   if(!rampDark){a=LightGradientColor(a);b=LightGradientColor(b);}
+   double amount=rampDark?.60:.24;
+   while(amount>.02&&(Contrast(ThemeManager.Blend(a,rampBase,amount),rampText)<4.5||Contrast(ThemeManager.Blend(a,rampBase,amount),rampMuted)<4.5||Contrast(ThemeManager.Blend(b,rampBase,amount),rampText)<4.5||Contrast(ThemeManager.Blend(b,rampBase,amount),rampMuted)<4.5))amount-=.02;
+   if(rampDark)amount*=.84;
+   a=ThemeManager.Blend(a,rampBase,amount);b=ThemeManager.Blend(b,rampBase,amount);a.A=b.A=(byte)Math.Round(255*(1-Get<Slider>("GradientTransparency").Value/100.0));
+   if(canvasRamp.IsFrozen){canvasRamp=canvasRamp.Clone();w.Resources["Canvas"]=canvasRamp;}
+   var stops=canvasRamp.GradientStops;if(stops[0].Color!=a)stops[0].Color=a;if(stops[1].Color!=b)stops[1].Color=b;
+  }
+  Color lastStart=Color.FromRgb(24,36,51),lastEnd=Color.FromRgb(49,77,100);
+  static readonly string[] panelKeys={"Canvas","Sidebar","Surface","Subtle","Hover","AutomationBacking"};
+  static readonly byte[] panelDefault={228,171,224,221,237,184},panelPrevious={222,155,208,205,229,167};
+  readonly SolidColorBrush[] panelLayers=new SolidColorBrush[panelKeys.Length];
+  // Preserve each surface's visual weight. 12% matches the shipped default;
+  // 18% restores the previous appearance. The slider endpoints are literal.
+  static byte PanelAlpha(int index,double value){
+   double t=Math.Max(0,Math.Min(100,value)),a=panelDefault[index],b=panelPrevious[index];
+   return (byte)Math.Round(t<=12?255+(a-255)*t/12:t<=18?a+(b-a)*(t-12)/6:b*(100-t)/82);
+  }
+  void UpdatePanelLayers(double value){
+   for(int i=0;i<panelLayers.Length;i++){
+    var brush=panelLayers[i];if(brush==null)continue;var c=brush.Color;byte alpha=PanelAlpha(i,value);if(c.A==alpha)continue;
+    c.A=alpha;
+    if(brush.IsFrozen){var next=new SolidColorBrush(c);w.Resources[panelKeys[i]]=panelLayers[i]=next;}else brush.Color=c;
+   }
+  }
+  void ApplyWindowStyle(){
+   var popup=w.Resources["Surface"] as SolidColorBrush;
+   if(popup!=null){var color=popup.Color;color.A=255;var solid=new SolidColorBrush(color);solid.Freeze();w.Resources["PopupSurface"]=solid;w.Resources["StatusSurface"]=solid;}
+   if(!styleReady)return;
+   int style=WindowStylePreference.StoredFromIndex(Get<ComboBox>("WindowStyleInput").SelectedIndex);
+   bool glass=style==1,gradientMode=style==3;
+   Get<StackPanel>("GradientOptions").Visibility=gradientMode?Visibility.Visible:Visibility.Collapsed;
+   Get<StackPanel>("WindowTintOptions").Visibility=style==0?Visibility.Visible:Visibility.Collapsed;
+   Get<Border>("BackgroundOptions").Visibility=style==0?Visibility.Visible:Visibility.Collapsed;
+   var image=Get<Image>("BackgroundImage");image.Visibility=style==0?Visibility.Visible:Visibility.Collapsed;
+   bool photo=style==0&&image.Source!=null&&image.Opacity>0;
+   if(gradientMode){
+    rampDark=ThemeManager.IsDark(Get<ComboBox>("ThemeInput").SelectedIndex.ToString());
+    rampBase=rampDark?Color.FromRgb(21,27,26):Color.FromRgb(243,246,245);
+    rampText=((SolidColorBrush)w.Resources["Text"]).Color;rampMuted=((SolidColorBrush)w.Resources["Muted"]).Color;
+    if(!rampDark){rampMuted=ThemeManager.Blend(rampMuted,rampText,.60);w.Resources["Muted"]=new SolidColorBrush(rampMuted);}
+    if(canvasRamp==null||canvasRamp.IsFrozen)canvasRamp=new LinearGradientBrush(lastStart,lastEnd,35);
+    UpdateGradientCanvas();w.Resources["Canvas"]=canvasRamp;w.Resources["Sidebar"]=Brushes.Transparent;
+   }else canvasRamp=null;
+   var note=Get<TextBlock>("StyleConflictNote");note.Visibility=glass?Visibility.Visible:Visibility.Collapsed;
+   w.Resources["GlassEnabled"]=glass;Get<Border>("BackgroundVeil").Opacity=photo?.12:0;
+   // A single translucent backing, not a translucent container: glyphs and controls stay crisp.
+   var automationTint=((SolidColorBrush)w.Resources["Surface"]).Color;automationTint.A=120;
+   var plainBacking=new SolidColorBrush(automationTint);plainBacking.Freeze();w.Resources["AutomationBacking"]=plainBacking;
+   var caption=new SolidColorBrush(ThemeManager.Blend(((SolidColorBrush)w.Resources["Text"]).Color,((SolidColorBrush)w.Resources["Muted"]).Color,.80));caption.Freeze();w.Resources["AutomationCaption"]=caption;
+   Array.Clear(panelLayers,0,panelLayers.Length);
+   Get<StackPanel>("PanelTransparencyOptions").Visibility=photo||gradientMode?Visibility.Visible:Visibility.Collapsed;
+   if(glass||photo||gradientMode){
+    double level=Get<Slider>("PanelTransparency").Value;
+    for(int i=0;i<panelKeys.Length;i++){
+     string key=panelKeys[i];var original=w.Resources[key] as SolidColorBrush;if(original==null||gradientMode&&(key=="Sidebar"||key=="Canvas"))continue;
+     Color tint=original.Color;tint.A=glass?(byte)(key=="AutomationBacking"?184:key=="Canvas"?30:key=="Sidebar"?55:key=="Surface"?78:70):PanelAlpha(i,level);
+     var brush=new SolidColorBrush(tint);if(glass)brush.Freeze();else panelLayers[i]=brush;w.Resources[key]=brush;
+    }
+   }
+   if(glass)w.Resources["Muted"]=ThemeManager.Brush(ThemeManager.IsDark(Get<ComboBox>("ThemeInput").SelectedIndex.ToString())?"#DCE8E0":"#293C33");
    NativeBackdrop.ApplyAll(w,glass);
   }
  }

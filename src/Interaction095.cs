@@ -23,6 +23,7 @@ namespace TrayLeaf {
    toolbar.SizeChanged+=delegate{arrange();};System.ComponentModel.DependencyPropertyDescriptor.FromProperty(Control.FontSizeProperty,typeof(Window)).AddValueChanged(w,delegate{w.Dispatcher.BeginInvoke(arrange);});
   }
   void ResetSelection(){
+   activeCloseProfile=0;
    closeHistoryPaths.Clear();ApplyHistoryPins();foreach(var row in current){row.Selected=false;row.HistoryPriority=0;row.ClosePriority=0;}
    loadingCollections=true;try{Get<ComboBox>("CloseHistoryCombo").SelectedIndex=-1;Get<ComboBox>("CloseProfileCombo").SelectedIndex=-1;}finally{loadingCollections=false;}
    Get<TextBox>("Search").Clear();var grid=Get<DataGrid>("ProcessGrid");HistoryPresentation.Reset(grid);ApplyFilter();

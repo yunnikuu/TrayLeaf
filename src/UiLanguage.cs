@@ -91,7 +91,7 @@ namespace TrayLeaf {
   }
   sealed class LocalizedValueConverter:IValueConverter {
    readonly IValueConverter inner;internal LocalizedValueConverter(IValueConverter inner){this.inner=inner;}
-   public object Convert(object value,Type type,object parameter,CultureInfo culture){object result=inner==null?value:inner.Convert(value,type,parameter,culture);var saved=result as SavedSet;if(saved!=null)return saved.ToString();var batch=result as BatchInfo;if(batch!=null){string label=batch.Label??"";if(label.EndsWith(" 项",StringComparison.Ordinal)){string core=label.Substring(0,label.Length-2);return Code=="en"?EnglishCatalog.NaturalCounts(core+" items"):core+Text(" 项");}return label;}return result is string?Text((string)result):result;}
+   public object Convert(object value,Type type,object parameter,CultureInfo culture){object result=inner==null?value:inner.Convert(value,type,parameter,culture);var saved=result as SavedSet;if(saved!=null)return saved.ToString();var batch=result as BatchInfo;if(batch!=null){if(batch.Id==0||batch.Id==BatchInfo.LastPending)return batch.ToString();string label=batch.Label??"";if(label.EndsWith(" 项",StringComparison.Ordinal)){string core=label.Substring(0,label.Length-2);return Code=="en"?EnglishCatalog.NaturalCounts(core+" items"):core+Text(" 项");}return label;}return result is string?Text((string)result):result;}
    public object ConvertBack(object value,Type type,object parameter,CultureInfo culture){return Binding.DoNothing;}
   }
  }

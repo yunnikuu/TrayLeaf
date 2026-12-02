@@ -26,7 +26,7 @@ namespace TrayLeaf {
    PruneCore();Execute("PRAGMA user_version=3");Execute("COMMIT");
   }catch{Execute("ROLLBACK");throw;}}}
   void PruneCore(){
-   Execute("DELETE FROM batches WHERE id NOT IN (SELECT id FROM batches ORDER BY id DESC LIMIT 10)");
+   Execute("DELETE FROM batches WHERE id NOT IN (SELECT id FROM batches ORDER BY id DESC LIMIT 10) AND id NOT IN (SELECT i.batch FROM pending_restore p JOIN items i ON i.id=p.item_id) AND id NOT IN (SELECT i.batch FROM previous_restore p JOIN items i ON i.id=p.item_id)");
    Execute("DELETE FROM saved_sets WHERE kind='history_close' AND id NOT IN (SELECT id FROM saved_sets WHERE kind='history_close' ORDER BY id DESC LIMIT 10)");
    Execute("DELETE FROM settings WHERE key LIKE 'restore:%'");
   }

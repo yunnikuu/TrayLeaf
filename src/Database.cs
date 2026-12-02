@@ -20,7 +20,10 @@ namespace TrayLeaf {
   [DllImport("winsqlite3",CallingConvention=CallingConvention.Cdecl)]static extern long sqlite3_last_insert_rowid(IntPtr db);
   static string Utf(IntPtr p,int size) {if(p==IntPtr.Zero||size==0)return "";byte[] b=new byte[size];Marshal.Copy(p,b,0,size);return Encoding.UTF8.GetString(b);}
   string Error() {IntPtr p=sqlite3_errmsg(db);int i=0;while(Marshal.ReadByte(p,i)!=0)i++;return Utf(p,i);}
-  public Database(string file) {
+  public Database(string file):this(file,false){}
+  // Only the primary application launch starts a new restore session. A migration
+  // or integrity check may open this same database while the current session is live.
+  public Database(string file,bool startRestoreSession) {
    FilePath=Path.GetFullPath(file);Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
    if(sqlite3_open16(FilePath,out db)!=0){string error=Error();sqlite3_close(db);db=IntPtr.Zero;throw new IOException("数据库打开失败："+error);}
    Execute("PRAGMA busy_timeout=3000");Execute("PRAGMA journal_mode=WAL");Execute("PRAGMA foreign_keys=ON");
@@ -29,7 +32,8 @@ namespace TrayLeaf {
    Execute("CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY AUTOINCREMENT,created TEXT NOT NULL)");
    Execute("CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY AUTOINCREMENT,batch INTEGER NOT NULL REFERENCES batches(id) ON DELETE CASCADE,name TEXT NOT NULL,path TEXT NOT NULL,args TEXT NOT NULL,admin TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '')");
    Execute("CREATE TABLE IF NOT EXISTS hidden_programs(key TEXT PRIMARY KEY COLLATE NOCASE,name TEXT NOT NULL,path TEXT NOT NULL,process TEXT NOT NULL)");
-   InitializeCollections();Initialize100();
+   InitializePendingRestore();InitializeCollections();Initialize100();InitializeRunLog();
+   if(startRestoreSession)Execute("DELETE FROM pending_restore");
   }
   IntPtr Prepare(string sql,string[] args) {
    IntPtr stmt;byte[] bytes=Encoding.UTF8.GetBytes(sql+"\0");int rc=sqlite3_prepare_v2(db,bytes,bytes.Length,out stmt,IntPtr.Zero);if(rc!=0)throw new IOException(Error());

@@ -10,12 +10,13 @@ using System.Windows.Controls;
 namespace TrayLeaf {
  public sealed partial class Controller {
   bool loadingCollections;
+  long activeCloseProfile,activeRestoreProfile;
   readonly HashSet<string> closeHistoryPaths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
   void ApplyHistoryPins(){foreach(var row in current){if(closeHistoryPaths.Contains(row.Path??"")){if(row.HistoryOriginalSource==null)row.HistoryOriginalSource=row.Source;row.Source="历史记录";row.HistoryPriority=1;}else{if(row.HistoryOriginalSource!=null)row.Source=row.HistoryOriginalSource;row.HistoryOriginalSource=null;row.HistoryPriority=0;}}}
   void PinClosedRows(IEnumerable<AppRow> rows){var paths=new HashSet<string>(rows.Select(r=>r.Path??""),StringComparer.OrdinalIgnoreCase);foreach(var r in current)r.ClosePriority=paths.Contains(r.Path??"")?1:0;
    var grid=Get<DataGrid>("ProcessGrid");HistoryPresentation.ApplyOrder(grid);grid.Dispatcher.BeginInvoke(new Action(()=>{if(grid.Items.Count>0)grid.ScrollIntoView(grid.Items[0]);}),DispatcherPriority.Loaded);
   }
-  void CompleteClose(long batch,int done,int total,int visit){db.Prune();ReloadHistory(batch);ReloadCollections();var failed=ops.History(batch).Where(r=>r.ItemStatus!="closed").Select(r=>r.Name).ToList();FinishCloseProgress(done,total,visit);VisitStatus(visit,CloseSummary(done,total)+(done<total&&failed.Count>0?"；未关闭："+String.Join("、",failed):""));}
+  void CompleteClose(long batch,int done,int total,int visit){db.Prune();ReloadHistory(0);ReloadCollections();var failed=ops.History(batch).Where(r=>r.ItemStatus!="closed").Select(r=>r.Name).ToList();FinishCloseProgress(done,total,visit);VisitStatus(visit,CloseSummary(done,total)+(done<total&&failed.Count>0?"；未关闭："+String.Join("、",failed):""));}
   static string CloseSummary(int done,int total){return done==total?"共计 "+total+" 个程序，已全部关闭":"共计 "+total+" 个程序，已关闭 "+done+" 个，未关闭 "+(total-done)+" 个；请查看状态";}
   void SetupCollections(){
    HistoryPresentation.Configure(Get<DataGrid>("ProcessGrid"));HistoryPresentation.Configure(Get<DataGrid>("RestoreGrid"));
@@ -44,12 +45,16 @@ namespace TrayLeaf {
   void ReloadCollections(){loadingCollections=true;try{
    Get<ComboBox>("CloseHistoryCombo").ItemsSource=db.ListSets("history_close");
    foreach(string kind in new[]{"close","restore"}){var combo=Get<ComboBox>(kind=="close"?"CloseProfileCombo":"RestoreProfileCombo");var old=combo.SelectedItem as SavedSet;var sets=db.ListSets("profile_"+kind);combo.ItemsSource=sets;combo.SelectedItem=sets.FirstOrDefault(x=>old!=null&&x.Id==old.Id)??sets.FirstOrDefault();}
-  }finally{loadingCollections=false;}}
+  }finally{loadingCollections=false;}ReloadAutomationProfiles();UpdateAutomationTimer();}
+  ProfileEditor CreateSharedProfileEditor(string kind,SavedSet set){
+   var editor=new ProfileEditor(w,kind,set.Name,db.LoadSet(set.Id),(name,values)=>db.SaveProfile(kind,name,values,set.Id),PickProfilePrograms);
+   editor.SetCandidateProvider(AssociationCandidates);return editor;
+  }
   void SaveProfile(string kind,bool edit,List<AppRow> supplied){if(busy)return;var combo=Get<ComboBox>(kind=="close"?"CloseProfileCombo":"RestoreProfileCombo");var selected=combo.SelectedItem as SavedSet;
    if(edit&&selected==null){Status("先选择要编辑的配置");return;}
    var rows=edit?db.LoadSet(selected.Id):(supplied??(kind=="close"?current:history)).Where(r=>r.Selected).Select(ProgramPresentation.Copy).ToList();
    if(rows.Count==0){Status("请先勾选要保存的程序");return;}long saved=edit?selected.Id:0;Window dialog;
-   if(edit){var editor=new ProfileEditor(w,kind,selected.Name,rows,delegate(string name,List<AppRow> values){saved=db.SaveProfile(kind,name,values,selected.Id);},PickProfilePrograms);editor.SetCandidateProvider(AssociationCandidates);dialog=editor;}
+   if(edit)dialog=CreateSharedProfileEditor(kind,selected);
    else dialog=new ProfileNameDialog(w,"",delegate(string name){saved=db.SaveProfile(kind,name,rows,0);});
    if(dialog.ShowDialog()==true){ReloadCollections();loadingCollections=true;try{combo.SelectedItem=((System.Collections.IEnumerable)combo.ItemsSource).Cast<SavedSet>().FirstOrDefault(x=>x.Id==saved);}finally{loadingCollections=false;}ApplyProfile(kind);Selection();Status("配置已保存");}
   }
@@ -58,12 +63,14 @@ namespace TrayLeaf {
    db.DeleteProfile(kind,set.Id);ReloadCollections();Status(UiLanguage.Format("已删除配置：{0}",set.Name));
   }
   void ApplyProfile(string kind){if(busy)return;var set=Get<ComboBox>(kind=="close"?"CloseProfileCombo":"RestoreProfileCombo").SelectedItem as SavedSet;if(set==null){Status("先选择一个配置");return;}
-   var rows=db.LoadSet(set.Id);if(kind=="close"){ApplyCloseRows(rows,"关闭配置");return;}
+   var rows=db.LoadSet(set.Id);if(kind=="close"){ApplyCloseRows(rows,"关闭配置");activeCloseProfile=set.Id;return;}
+   activeRestoreProfile=set.Id;
    loading=true;try{Get<ComboBox>("BatchCombo").SelectedItem=null;}finally{loading=false;}
    history=rows;foreach(var r in history){r.ClosePriority=r.Selected?1:0;r.ItemId=0;r.ItemStatus="configured";r.State="未运行 / 可启动";LoadIcon(r);Wire(r,true);}
    Get<DataGrid>("RestoreGrid").ItemsSource=history;HistoryPresentation.ApplyOrder(Get<DataGrid>("RestoreGrid"));UpdateRestoreProgress();Status(UiLanguage.Format("已应用恢复配置“{0}”；勾选项将在点击“开启所选程序”时启动",set.Name));
   }
   void ApplyCloseRows(List<AppRow> rows,string source){
+   activeCloseProfile=0;
    bool fromHistory=source=="关闭历史";closeHistoryPaths.Clear();ApplyHistoryPins();
    var byPath=rows.Where(r=>!String.IsNullOrWhiteSpace(r.Path)).GroupBy(r=>r.Path,StringComparer.OrdinalIgnoreCase).ToDictionary(g=>g.Key,g=>g.Last(),StringComparer.OrdinalIgnoreCase);
    if(fromHistory){foreach(string path in byPath.Keys){closeHistoryPaths.Add(path);db.Set("custom:"+path,"1");}Get<TextBox>("Search").Text="";}

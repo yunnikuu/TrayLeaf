@@ -43,7 +43,7 @@ namespace TrayLeaf {
    public int Compare(object x,object y){var a=x as AppRow;var b=y as AppRow;if(a==null||b==null)return 0;
     int n=selectedFirst?b.Selected.CompareTo(a.Selected):0;if(n!=0)return n;n=b.ClosePriority.CompareTo(a.ClosePriority);if(n!=0)return n;n=b.HistoryPriority.CompareTo(a.HistoryPriority);if(n!=0)return n;
     // The custom glyph points down for Descending; name order follows that visual contract.
-    switch(key){case "MemoryMB":n=a.MemoryMB.CompareTo(b.MemoryMB);n*=direction;break;case "Source":n=Source(a.Source).CompareTo(Source(b.Source));n*=direction;break;case "Risk":case "RiskText":n=(a.Antivirus?2:(a.Risk?1:0)).CompareTo(b.Antivirus?2:(b.Risk?1:0));n*=-direction;break;case "State":n=State(a).CompareTo(State(b));n*=-direction;break;case "Admin":n=a.Admin.CompareTo(b.Admin);n*=direction;break;default:n=NameOrder(a,b,-direction);break;}
+    switch(key){case "MemoryMB":n=a.MemoryMB.CompareTo(b.MemoryMB);n*=direction;break;case "Source":n=Source(a.Source).CompareTo(Source(b.Source));n*=direction;break;case "Risk":case "RiskText":n=a.CategoryOrder.CompareTo(b.CategoryOrder);n*=-direction;break;case "State":n=State(a).CompareTo(State(b));n*=-direction;break;case "Admin":n=a.Admin.CompareTo(b.Admin);n*=direction;break;default:n=NameOrder(a,b,-direction);break;}
     if(n!=0)return n;n=StringComparer.OrdinalIgnoreCase.Compare(Name(a),Name(b));if(n!=0)return n;
     n=StringComparer.OrdinalIgnoreCase.Compare(a.ProcessName??"",b.ProcessName??"");if(n!=0)return key=="Name"?n*-direction:n;
     return StringComparer.OrdinalIgnoreCase.Compare(a.Path??"",b.Path??"");
