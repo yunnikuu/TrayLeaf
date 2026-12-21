@@ -55,7 +55,7 @@ namespace TrayLeaf {
   public long Batch(List<AppRow> rows) {return Batch(rows,true);}
   public long Batch(List<AppRow> rows,bool closeHistory) {lock(gate){Execute("BEGIN IMMEDIATE");try{
    Execute("INSERT INTO batches(created) VALUES(?)",DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));long id=sqlite3_last_insert_rowid(db);
-   foreach(var r in rows)Execute("INSERT INTO items(batch,name,path,args,admin,status,chosen) VALUES(?,?,?,?,?,?,?)",id.ToString(),r.Name,r.Path,r.Args,r.Admin?"1":"0","prepared",r.Selected?"1":"0");
+   foreach(var r in rows)Execute("INSERT INTO items(batch,name,path,args,admin,status,chosen,linked) VALUES(?,?,?,?,?,?,?,?)",id.ToString(),r.Name,r.Path,r.Args,r.Admin?"1":"0","prepared",r.Selected?"1":"0",r.LinkedLaunch?"1":"0");
    if(closeHistory)InsertSet("history_close",DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),rows);
    PruneCore();Execute("COMMIT");return id;
   }catch{Execute("ROLLBACK");throw;}}}

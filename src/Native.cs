@@ -38,8 +38,99 @@ namespace TrayLeaf {
   public static uint Pid(IntPtr h){uint id;GetWindowThreadProcessId(h,out id);return id;}
   public static string Class(IntPtr h){var b=new StringBuilder(256);GetClassName(h,b,b.Capacity);return b.ToString();}
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool QueryFullProcessImageName(IntPtr process,int flags,System.Text.StringBuilder path,ref int size);
-  public static string ProcessPath(int pid){IntPtr process=OpenProcess(0x1000,false,(uint)pid);if(process==IntPtr.Zero)return null;try{int size=32768;var path=new System.Text.StringBuilder(size);return QueryFullProcessImageName(process,0,path,ref size)?path.ToString():null;}finally{CloseHandle(process);}}
-  public static bool Critical(uint pid){IntPtr h=OpenProcess(0x1000,false,pid);if(h==IntPtr.Zero)return false;try{bool c;return IsProcessCritical(h,out c)&&c;}catch(EntryPointNotFoundException){return false;}finally{CloseHandle(h);}}
+  // SystemBasicProcessInformation avoids allocating per-thread objects on every
+  // automation tick. Older systems or an unfamiliar layout use the managed scan.
+  [StructLayout(LayoutKind.Sequential)]
+  struct BasicProcess {
+   internal uint Next;
+   internal IntPtr Id,ParentId;
+   internal ulong Sequence;
+   internal ushort NameBytes,MaxNameBytes;
+   internal IntPtr Name;
+  }
+  [DllImport("ntdll.dll",ExactSpelling=true)]
+  static extern int NtQuerySystemInformation(int kind,IntPtr buffer,int capacity,out int used);
+  static volatile bool basicProcessUnavailable;
+  internal static bool? MatchRunningPath(HashSet<string> paths){
+   var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(string path in paths)names.Add(System.IO.Path.GetFileName(path));
+   return WalkProcessNames((pid,name)=>names.Contains(name)&&paths.Contains(ProcessPath(pid)));
+  }
+  // true: predicate matched; false: completed; null: caller must fall back.
+  internal static bool? WalkProcessNames(Func<int,string,bool> visit){
+   if(basicProcessUnavailable||IntPtr.Size!=8)return null;
+   const int BasicProcessInformation=252,LengthMismatch=unchecked((int)0xc0000004),InvalidClass=unchecked((int)0xc0000003);
+   int header=Marshal.SizeOf(typeof(BasicProcess));
+   for(int capacity=65536;capacity<=4*1024*1024;capacity*=2){
+    IntPtr buffer=Marshal.AllocHGlobal(capacity);
+    try{
+     int used;int status=NtQuerySystemInformation(BasicProcessInformation,buffer,capacity,out used);
+     if(status==LengthMismatch)continue;
+     if(status==InvalidClass)basicProcessUnavailable=true;
+     if(status!=0||used<header||used>capacity)return null;
+     int offset=0;bool sawName=false;
+     while(offset<=used-header){
+      var entry=(BasicProcess)Marshal.PtrToStructure(IntPtr.Add(buffer,offset),typeof(BasicProcess));
+      if(entry.Next!=0&&(entry.Next<header||entry.Next>used-offset-header))return null;
+      if(entry.NameBytes!=0){
+       long pos=entry.Name.ToInt64()-buffer.ToInt64();
+       if((entry.NameBytes&1)!=0||entry.NameBytes>entry.MaxNameBytes||pos<0||pos>used-entry.NameBytes)return null;
+       string name=Marshal.PtrToStringUni(entry.Name,entry.NameBytes/2);
+       if(entry.Id.ToInt64()<0||entry.Id.ToInt64()>Int32.MaxValue)return null;
+       sawName=true;
+       if(visit((int)entry.Id,name))return true;
+      }
+      if(entry.Next==0)return sawName?(bool?)false:null;
+      offset+=(int)entry.Next;
+     }
+     return null;
+    }catch(EntryPointNotFoundException){basicProcessUnavailable=true;return null;}
+    finally{Marshal.FreeHGlobal(buffer);}
+   }
+   return null;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct MemoryCounters {
+   internal uint Size,Faults;
+   internal UIntPtr PeakWorkingSet,WorkingSet,PeakPaged,Paged,PeakNonPaged,NonPaged,Pagefile,PeakPagefile;
+  }
+  [DllImport("kernel32.dll",EntryPoint="K32GetProcessMemoryInfo",ExactSpelling=true)]
+  static extern bool ReadMemoryCounters(IntPtr process,out MemoryCounters counters,uint size);
+  public static string ProcessPath(int pid){
+   IntPtr process=OpenProcess(0x1000,false,(uint)pid);if(process==IntPtr.Zero)return null;
+   try{return ImagePath(process);}finally{CloseHandle(process);}
+  }
+  // Read identity and optional working set on one query-only handle. A missing
+  // reading is unknown, never a zero working set or proof of termination.
+  internal static string LiveIdentity(int pid,bool memory,StringBuilder scratch,out long started,out long bytes){
+   started=0;bytes=-1;IntPtr h=OpenProcess(0x1000,false,(uint)pid);if(h==IntPtr.Zero)return null;
+   try{
+    long birth,end,kernel,user;
+    if(GetProcessTimes(h,out birth,out end,out kernel,out user)&&birth>0)started=DateTime.FromFileTimeUtc(birth).Ticks;
+    MemoryCounters counters;
+    if(memory&&ReadMemoryCounters(h,out counters,(uint)Marshal.SizeOf(typeof(MemoryCounters))))bytes=(long)counters.WorkingSet.ToUInt64();
+    return ImagePath(h,scratch);
+   }finally{CloseHandle(h);}
+  }
+  static string ImagePath(IntPtr process,StringBuilder scratch=null){
+    const int InsufficientBuffer=122;
+    for(int capacity=512;capacity<=32768;capacity*=2){
+     int size=capacity;var path=capacity==512&&scratch!=null?scratch.Clear():new StringBuilder(capacity);
+     if(QueryFullProcessImageName(process,0,path,ref size))return path.ToString();
+     if(Marshal.GetLastWin32Error()!=InsufficientBuffer)break;
+    }
+    return null;
+  }
+  [DllImport("kernel32.dll")]static extern bool GetProcessTimes(IntPtr process,out long start,out long exit,out long kernel,out long user);
+  public static bool Critical(uint pid){long unused;return ReadProcessIdentity(pid,out unused);}
+  internal static bool ReadProcessIdentity(uint pid,out long started){
+   started=0;IntPtr h=OpenProcess(0x1000,false,pid);if(h==IntPtr.Zero)return false;
+   try{
+    long birth,exit,kernel,user;
+    if(GetProcessTimes(h,out birth,out exit,out kernel,out user)&&birth>0)started=DateTime.FromFileTimeUtc(birth).Ticks;
+    bool critical;return IsProcessCritical(h,out critical)&&critical;
+   }catch(EntryPointNotFoundException){return false;}finally{CloseHandle(h);}
+  }
   public static bool IconRect(IntPtr hwnd,uint uid,Guid guid){ICONID n=new ICONID{cbSize=(uint)Marshal.SizeOf(typeof(ICONID)),hWnd=hwnd,uID=uid,guidItem=guid};RECT r;return Shell_NotifyIconGetRect(ref n,out r)==0&&r.Right>r.Left&&r.Bottom>r.Top;}
   public static string ExpandKnownFolder(string path){if(String.IsNullOrEmpty(path))return "";path=Environment.ExpandEnvironmentVariables(path);if(path.StartsWith("{")){int end=path.IndexOf('}');Guid guid;if(end>0&&Guid.TryParse(path.Substring(0,end+1),out guid)){IntPtr p;if(SHGetKnownFolderPath(ref guid,0,IntPtr.Zero,out p)==0){try{return Marshal.PtrToStringUni(p)+path.Substring(end+1);}finally{Marshal.FreeCoTaskMem(p);}}}}return path;}
   public static Dictionary<uint,List<IntPtr>> WindowOwners(){var all=new Dictionary<uint,List<IntPtr>>();Action<IntPtr> add=delegate(IntPtr h){uint p=Pid(h);if(!all.ContainsKey(p))all[p]=new List<IntPtr>();if(all[p].Count<256)all[p].Add(h);};EnumWindows(delegate(IntPtr h,IntPtr p){add(h);EnumChildWindows(h,delegate(IntPtr c,IntPtr q){add(c);return true;},IntPtr.Zero);return true;},IntPtr.Zero);IntPtr last=IntPtr.Zero;for(int i=0;i<4096;i++){last=FindWindowEx(new IntPtr(-3),last,null,null);if(last==IntPtr.Zero)break;add(last);}return all;}

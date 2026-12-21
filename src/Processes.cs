@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Management;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading;
@@ -24,7 +25,10 @@ namespace TrayLeaf {
   public string State {get{return state;}set{state=value;Change("State");}}
   string name;public string OriginalName;public string Name {get{return name;}set{name=value;Change("Name");}} public string ProcessName {get;set;}public string Path {get;set;} public string Source {get;set;}
   public int ClosePriority {get;set;} public int HistoryPriority {get;set;} internal string HistoryOriginalSource;
-   internal bool ClassificationKnown;public bool Risk {get;set;}public bool Antivirus {get;set;}public bool CanSelect {get{return !Antivirus;}}public string RiskReason {get;set;} public bool ArgsKnown {get;set;}public double MemoryMB {get;set;}
+   internal bool ClassificationKnown;public bool Risk {get;set;}public bool Antivirus {get;set;}public bool CanSelect {get{return !Antivirus;}}public string RiskReason {get;set;} public bool ArgsKnown {get;set;}
+  internal bool LinkedLaunch,NeedsIdentityRefresh;
+  double memoryMB;
+  public double MemoryMB {get{return memoryMB;}set{if(memoryMB==value)return;memoryMB=value;Change("MemoryMB");Change("Memory");}}
   public string Memory {get{return MemoryMB>0?MemoryMB.ToString("N0")+" MB":"—";}}
   public string PidText {get{return String.Join(", ",Processes.Select(x=>x.Pid.ToString()).ToArray());}}
   public string Hint {get{return String.IsNullOrEmpty(Path)?"无法读取路径 / PID "+PidText:Path;}}
@@ -39,16 +43,85 @@ namespace TrayLeaf {
  }
  public class ProcInfo {public int Id,Parent,Session=-1;public string Name,Path,Command;public long Started;public double Memory;public bool Service,Critical;}
  public class ScanResult {public List<AppRow> Rows=new List<AppRow>();public string Note="";public int Candidates;public bool ServiceClassificationKnown;}
+ // This sample is for display only. It never creates closeable identities.
+ internal sealed class LiveSnapshot {
+  internal sealed class Group {
+   internal readonly Dictionary<int,long> Births=new Dictionary<int,long>();
+   internal long Bytes;
+   internal bool Matches(List<Identity> ids){
+    if(Births.Count!=ids.Count)return false;
+    foreach(var id in ids){long birth;if(!Births.TryGetValue(id.Pid,out birth)||birth<=0||birth!=id.Started)return false;}
+    return true;
+   }
+  }
+  internal readonly Dictionary<string,Group> Running=new Dictionary<string,Group>(StringComparer.OrdinalIgnoreCase);
+  internal readonly HashSet<string> UnknownNames=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  internal static LiveSnapshot Read(string[] paths,bool memory){
+   var result=new LiveSnapshot();var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach(string path in paths)names.Add(Path.GetFileName(path));
+   if(names.Count==0)return result;
+   // Reuse the common short-path buffer within a single read, not across threads.
+   var scratch=new System.Text.StringBuilder(512);
+   Func<int,string,bool> visit=(pid,name)=>{
+    if(!names.Contains(name))return false;
+    if(String.Equals(name,"windhawk.exe",StringComparison.OrdinalIgnoreCase)&&!ProcessAccess.Interactive(pid,ProcessAccess.CurrentSession))return false;
+    long birth,bytes;string path=Native.LiveIdentity(pid,memory,scratch,out birth,out bytes);
+    if(String.IsNullOrEmpty(path)){result.UnknownNames.Add(name);return false;}
+    Group group;if(!result.Running.TryGetValue(path,out group))result.Running.Add(path,group=new Group());
+    group.Births[pid]=birth;
+    if(memory)group.Bytes=bytes<0||group.Bytes<0?-1:group.Bytes+bytes;
+    return false;
+   };
+   if(!Native.WalkProcessNames(visit).HasValue){
+    // Older Windows builds do not expose SystemBasicProcessInformation.
+    result=new LiveSnapshot();
+    var processes=Process.GetProcesses();
+    try{
+     foreach(var p in processes){
+      try{
+       string name=p.ProcessName;
+       visit(p.Id,names.Contains(name)?name:names.Contains(name+".exe")?name+".exe":name+".com");
+      }catch(InvalidOperationException){}catch(Win32Exception){return null;}
+     }
+    }finally{foreach(var p in processes)p.Dispose();}
+   }
+   return result;
+  }
+ }
  public static class ProcessService {
   public static bool Elevated {get {using(var id=WindowsIdentity.GetCurrent())return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);}}
   public static List<ProcInfo> Snapshot(out string note) {bool known;return Snapshot(out note,out known);}
   static List<ProcInfo> Snapshot(out string note,out bool serviceKnown) {
+   int ownPid;using(var self=Process.GetCurrentProcess())ownPid=self.Id;
    var list=new List<ProcInfo>();string serviceNote="",processNote="";
    var serviceTask=Task.Run(()=>{var ids=new HashSet<int>();try{using(var search=new ManagementObjectSearcher("SELECT ProcessId FROM Win32_Service WHERE ProcessId > 0"))using(var items=search.Get())foreach(ManagementObject m in items)using(m)ids.Add(Convert.ToInt32(m["ProcessId"]));}catch(Exception ex){serviceNote="服务识别受限："+ex.Message;}return ids;});
-   try{using(var search=new ManagementObjectSearcher("SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process"))using(var items=search.Get())foreach(ManagementObject m in items)using(m){int pid=Convert.ToInt32(m["ProcessId"]);if(pid==Process.GetCurrentProcess().Id)continue;list.Add(new ProcInfo{Id=pid,Parent=Convert.ToInt32(m["ParentProcessId"]),Name=Convert.ToString(m["Name"]),Path=Convert.ToString(m["ExecutablePath"]),Command=m["CommandLine"] as string});}}
-   catch(Exception ex){processNote="进程参数读取受限："+ex.Message;list.Clear();foreach(var p in Process.GetProcesses())using(p){try{if(p.Id!=Process.GetCurrentProcess().Id)list.Add(new ProcInfo{Id=p.Id,Name=p.ProcessName+".exe",Path=""});}catch{}}}
+   // The WMI query already visits all processes. Read session and working set
+   // there instead of materializing all threads in a second system snapshot.
+   try{
+    using(var search=new ManagementObjectSearcher("SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,SessionId,WorkingSetSize FROM Win32_Process"))
+    using(var items=search.Get())foreach(ManagementObject m in items)using(m){
+     int pid=Convert.ToInt32(m["ProcessId"]);if(pid==ownPid)continue;
+     object session=m["SessionId"];
+     list.Add(new ProcInfo{Id=pid,Parent=Convert.ToInt32(m["ParentProcessId"]),Name=Convert.ToString(m["Name"]),
+      Path=Convert.ToString(m["ExecutablePath"]),Command=m["CommandLine"] as string,
+      Session=session==null?-1:Convert.ToInt32(session),Memory=Convert.ToUInt64(m["WorkingSetSize"])/1048576.0});
+    }
+   }catch(Exception ex){
+    processNote="进程参数读取受限："+ex.Message;list.Clear();
+    foreach(var p in Process.GetProcesses())using(p){
+     try{if(p.Id!=ownPid)list.Add(new ProcInfo{Id=p.Id,Name=p.ProcessName+".exe",Path="",Session=p.SessionId,Memory=p.WorkingSet64/1048576.0});}
+     catch(InvalidOperationException){}catch(Win32Exception){}
+    }
+   }
+   long sampledBy=DateTime.UtcNow.Ticks;
    var services=serviceTask.GetAwaiter().GetResult();
-   Parallel.ForEach(list,new ParallelOptions{MaxDegreeOfParallelism=4},info=>{info.Service=services.Contains(info.Id);info.Critical=Native.Critical((uint)info.Id);try{using(var p=Process.GetProcessById(info.Id)){info.Session=p.SessionId;if(String.IsNullOrEmpty(info.Path))info.Path=Native.ProcessPath(info.Id);info.Started=p.StartTime.ToUniversalTime().Ticks;info.Memory=p.WorkingSet64/1048576.0;}}catch{}});
+   Parallel.ForEach(list,new ParallelOptions{MaxDegreeOfParallelism=4},info=>{
+    info.Service=services.Contains(info.Id);
+    long started;info.Critical=Native.ReadProcessIdentity((uint)info.Id,out started);
+    // Use the full-resolution creation time, not the rounded WMI timestamp.
+    if(started>0&&started<=sampledBy)info.Started=started;
+    if(String.IsNullOrEmpty(info.Path))info.Path=Native.ProcessPath(info.Id);
+   });
    serviceKnown=String.IsNullOrEmpty(serviceNote);note=(serviceNote+" "+processNote).Trim();
    return list;
   }
@@ -89,7 +162,8 @@ namespace TrayLeaf {
    if(desktop.Count==0||row.Processes.Any(x=>!x.Service&&x.Session==session&&!desktop.Contains(x)))return null;
    var app=ProgramPresentation.Copy(row);app.Processes=desktop;app.Risk=false;app.RiskReason="服务已保留";return app;
   }
-  public static int Graceful(AppRow row) {
+  public static int Graceful(AppRow row){return Graceful(row,2500);}
+  internal static int Graceful(AppRow row,int waitMs) {
    // A tray-only application may own hidden top-level windows but no MainWindowHandle.
    // Only post to windows owned by the recorded identities; never send a desktop-wide close.
    bool requested=false;
@@ -103,7 +177,7 @@ namespace TrayLeaf {
    }}catch(ArgumentException){}
    if(!requested)return row.Processes.Count(Alive);
    var clock=Stopwatch.StartNew();
-   while(clock.ElapsedMilliseconds<2500){if(!row.Processes.Any(Alive))return 0;Thread.Sleep(50);}
+   while(clock.ElapsedMilliseconds<waitMs){if(!row.Processes.Any(Alive))return 0;Thread.Sleep(50);}
    return row.Processes.Count(Alive);
   }
   internal static void ForceVerifiedApp(AppRow row){
@@ -112,7 +186,7 @@ namespace TrayLeaf {
     try{
      if(id.Pid<=4||id.Pid==self.Id||id.Service||id.Critical)throw new InvalidOperationException("自动化不会关闭系统、服务或安全程序");
      using(var h=ProcessAccess.Open(id,true)){if(h==null)continue;
-      if(!ProcessAccess.Interactive(id.Pid,self.SessionId)||!Native.KnownNonCritical(h.DangerousGetHandle()))throw new InvalidOperationException("自动化不会关闭系统、服务或安全程序");
+      if(!ProcessAccess.Interactive(id.Pid,ProcessAccess.CurrentSession)||!Native.KnownNonCritical(h.DangerousGetHandle()))throw new InvalidOperationException("自动化不会关闭系统、服务或安全程序");
       ProcessAccess.End(h);
      }
     }catch(Exception ex){try{if(!Alive(id))continue;}catch(Exception){}
@@ -126,12 +200,38 @@ namespace TrayLeaf {
    }}catch(Win32Exception){}catch(InvalidOperationException){}
    if(fallback.Processes.Count>0)try{Graceful(fallback);}catch(Win32Exception){}catch(InvalidOperationException){}
    foreach(var id in errors.Keys.ToList())try{if(!Alive(id))errors.Remove(id);}catch(Win32Exception){}catch(InvalidOperationException){}
+   // Some helpers finish asynchronously when another instance exits. A denied
+   // query must not keep their old error in a successful or partially failed row.
+   if(errors.Count!=0&&denied.Count!=0){
+    var exited=ProcessAccess.ConfirmDeniedExits(denied.Where(errors.ContainsKey));
+    foreach(var id in denied)if(exited.Contains(id.Pid))errors.Remove(id);
+   }
    if(errors.Count!=0)throw new IOException(String.Join("; ",errors.Select(e=>"PID "+e.Key.Pid+": "+e.Value)));
   }
   public static void Force(AppRow row) {
    foreach(var id in row.Processes){if(id.Pid<=4||id.Pid==Process.GetCurrentProcess().Id)throw new InvalidOperationException("该系统保留进程或工具自身不能通过此工具结束");try{using(var p=Process.GetProcessById(id.Pid)){if(Verify(p,id)){p.Kill();if(!p.WaitForExit(4000))throw new IOException("结束请求已发送，但进程仍未退出");}}}catch(ArgumentException){}}
   }
-  public static HashSet<string> RunningPaths(){var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);foreach(var p in Process.GetProcesses())using(p){try{if(String.Equals(p.ProcessName,"windhawk",StringComparison.OrdinalIgnoreCase)&&!ProcessAccess.Interactive(p.Id,ProcessAccess.CurrentSession))continue;string path=Native.ProcessPath(p.Id);if(!String.IsNullOrEmpty(path))paths.Add(path);}catch(InvalidOperationException){}catch(Win32Exception){}}return paths;}
+  public static HashSet<string> RunningPaths(){
+   var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   // No thread or working-set data is needed when checking launch results.
+   bool? complete=Native.WalkProcessNames((pid,name)=>{
+    AddRunningPath(paths,pid,String.Equals(name,"windhawk.exe",StringComparison.OrdinalIgnoreCase));
+    return false;
+   });
+   if(complete.HasValue)return paths;
+   // Never mix a partial snapshot with a fresh one on an older Windows build.
+   paths.Clear();
+   foreach(var p in Process.GetProcesses())using(p){
+    try{AddRunningPath(paths,p.Id,String.Equals(p.ProcessName,"windhawk",StringComparison.OrdinalIgnoreCase));}
+    catch(InvalidOperationException){}catch(Win32Exception){}
+   }
+   return paths;
+  }
+  static void AddRunningPath(HashSet<string> paths,int pid,bool windhawk){
+   if(windhawk&&!ProcessAccess.Interactive(pid,ProcessAccess.CurrentSession))return;
+   string path=Native.ProcessPath(pid);
+   if(!String.IsNullOrEmpty(path))paths.Add(path);
+  }
   public static bool IsRunning(string path){return !String.IsNullOrWhiteSpace(path)&&RunningPaths().Contains(path);}
   public static void Launch(string path,string args,bool admin) {
    if(!System.IO.Path.IsPathRooted(path)||!File.Exists(path))throw new FileNotFoundException("程序路径无效或文件不存在",path);
@@ -140,7 +240,25 @@ namespace TrayLeaf {
    string dir=System.IO.Path.GetDirectoryName(path);
    if(admin){var si=new ProcessStartInfo(path,args??""){UseShellExecute=true,Verb="runas",WorkingDirectory=dir};using(var p=Process.Start(si)){}return;}
    if(!Elevated){using(var p=Process.Start(new ProcessStartInfo(path,args??""){UseShellExecute=!String.Equals(System.IO.Path.GetExtension(path),".exe",StringComparison.OrdinalIgnoreCase),WorkingDirectory=dir})){}return;}
-   Exception failure=null;var t=new Thread(delegate(){object shellWindows=null,desktop=null,application=null;try{shellWindows=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")));dynamic windows=shellWindows;object location=0,root=0;int hwnd;desktop=windows.FindWindowSW(ref location,ref root,8,out hwnd,1);if(desktop==null)throw new InvalidOperationException("未找到标准权限的桌面 Shell");dynamic view=desktop;application=view.Document.Application;dynamic shell=application;shell.ShellExecute(path,args??"",dir,"open",1);}catch(Exception ex){failure=ex;}finally{foreach(object o in new[]{application,desktop,shellWindows})if(o!=null&&Marshal.IsComObject(o))Marshal.ReleaseComObject(o);}});t.IsBackground=true;t.SetApartmentState(ApartmentState.STA);t.Start();if(!t.Join(15000))throw new TimeoutException("桌面 Shell 启动请求超时，请先检查程序是否已启动，避免重复执行");if(failure!=null)throw new InvalidOperationException("普通权限启动失败（未回退为管理员启动）："+failure.Message,failure);
+   Exception failure=null;
+   var t=new Thread(delegate(){
+    object shellWindows=null,desktop=null,document=null,application=null;
+    try{
+     // Use the desktop's Shell as before. IDispatch avoids building a runtime
+     // C# call site on every cold launch. Do not retry a dispatched request.
+     shellWindows=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")));
+     var byRef=new ParameterModifier(5);byRef[0]=byRef[1]=byRef[3]=true;
+     desktop=shellWindows.GetType().InvokeMember("FindWindowSW",BindingFlags.InvokeMethod,null,shellWindows,
+      new object[]{0,0,8,0,1},new[]{byRef},null,null);
+     if(desktop==null)throw new InvalidOperationException("未找到标准权限的桌面 Shell");
+     document=desktop.GetType().InvokeMember("Document",BindingFlags.GetProperty,null,desktop,null);
+     application=document.GetType().InvokeMember("Application",BindingFlags.GetProperty,null,document,null);
+     application.GetType().InvokeMember("ShellExecute",BindingFlags.InvokeMethod,null,application,new object[]{path,args??"",dir,"open",1});
+    }catch(TargetInvocationException ex){failure=ex.InnerException??ex;}
+    catch(Exception ex){failure=ex;}
+    finally{foreach(object o in new[]{application,document,desktop,shellWindows})if(o!=null&&Marshal.IsComObject(o))Marshal.ReleaseComObject(o);}
+   });
+   t.IsBackground=true;t.SetApartmentState(ApartmentState.STA);t.Start();if(!t.Join(15000))throw new TimeoutException("桌面 Shell 启动请求超时，请先检查程序是否已启动，避免重复执行");if(failure!=null)throw new InvalidOperationException("普通权限启动失败（未回退为管理员启动）："+failure.Message,failure);
   }
  }
 }

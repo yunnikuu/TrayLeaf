@@ -38,11 +38,12 @@ namespace TrayLeaf {
    try{
     if(!CanCloseAutomatically(row)){State(row,"cancelled","自动化不会关闭系统、服务或安全程序");return "关闭已取消";}
     if(row.Office&&!force){State(row,"office","为防止数据丢失，已跳过办公类程序");return "已跳过";}
+    if(wallpaperEngineDetected(row.Path))return CloseWallpaperEngine(row);
     if(force)ProcessService.ForceVerifiedApp(row);
     else if(ProcessService.Graceful(row)>0){State(row,"closefailed","程序未响应正常退出请求，未强制结束");return "关闭失败";}
     // Each verified handle has already signaled exit; no second broad-access PID lookup.
-    State(row,"closed",row.RiskReason=="服务已保留"?row.RiskReason:"");return "已关闭";
-   }catch(Exception ex){State(row,"closefailed",ex.Message);return "关闭失败："+ex.Message;}
+    return MarkClosed(row);
+   }catch(Exception ex){return CloseFailure(row,ex);}
   }
  }
 
@@ -86,7 +87,7 @@ namespace TrayLeaf {
   void SetupAutomation(){
    SetupForceAutomation();SetupRunRetention();
    Click("NavAutomation",delegate{Navigate(AutomationPage);});
-   Click("AutomationHistory",ShowRunHistory);Click("RunHistoryBack",BackFromRunHistory);
+   Click("CurrentHistoryButton",delegate{ShowRunHistory(true);});Click("AutomationHistory",delegate{ShowRunHistory(false);});Click("RunHistoryBack",BackFromRunHistory);
    ((DataGridTemplateColumn)Get<DataGrid>("RunDetailGrid").Columns[0]).CellTemplate=((DataGridTemplateColumn)Get<DataGrid>("RestoreGrid").Columns[1]).CellTemplate;
    ScrollActivity.Attach(Get<ScrollViewer>("AutomationPanel"));
    automationTimer=new DispatcherTimer(DispatcherPriority.Background,w.Dispatcher){Interval=TimeSpan.FromSeconds(2)};
@@ -120,7 +121,14 @@ namespace TrayLeaf {
     if(busy)return;var picker=new Microsoft.Win32.OpenFileDialog{Filter=UiLanguage.Text("可执行文件 (*.exe)|*.exe"),CheckFileExists=true};
     if(picker.ShowDialog(w)==true)AddAutomationTrigger(picker.FileName);
    });
-   ReloadAutomationProfiles();PaintAutomationTriggers();UpdateAutomationTimer();
+   UpdateAutomationTimer();
+  }
+  bool automationPageReady;
+  void EnsureAutomationPage(){
+   if(automationPageReady||automationTimer==null)return;
+   automationPageReady=true;
+   try{ReloadAutomationProfiles();PaintAutomationTriggers();}
+   catch{automationPageReady=false;throw;}
   }
   ComboBox AutomationCombo(string kind){return Get<ComboBox>(kind=="close"?"AutomationCloseProfile":"AutomationRestoreProfile");}
   long AutomationProfile(string kind){long id;return Int64.TryParse(db.Get("automationProfile:"+kind,"0"),out id)?id:0;}
@@ -132,6 +140,7 @@ namespace TrayLeaf {
    return true;
   }
   void PaintAutomationTriggers(){
+   if(!automationPageReady)return;
    var host=Get<StackPanel>("AutomationTriggers");host.Children.Clear();
    foreach(string path in AutomationTriggers()){
     string value=path;var row=new DockPanel{Margin=new Thickness(0,0,0,4)};
@@ -150,7 +159,7 @@ namespace TrayLeaf {
    }
   }
   void ReloadAutomationProfiles(){
-   if(automationTimer==null)return;
+   if(!automationPageReady)return;
    loadingAutomation=true;try{foreach(string kind in new[]{"close","restore"}){
     var options=db.ListSets("profile_"+kind);var none=new SavedSet{Id=0,Kind="unlinked",Name="不关联"};
     options.Insert(0,none);var combo=AutomationCombo(kind);combo.ItemsSource=options;long saved=AutomationProfile(kind);
@@ -161,6 +170,10 @@ namespace TrayLeaf {
   void ResetAutomation(){automationCycle=new AutomationCycle();automationCloseSources.Clear();UpdateAutomationTimer();}
   void UpdateAutomationTimer(){if(automationTimer==null)return;if(!demo&&!initializing&&!exiting&&tray!=null&&Setting("automationEnabled",false)&&AutomationTriggers().Count>0&&(AutomationProfile("close")!=0||AutomationProfile("restore")!=0))automationTimer.Start();else automationTimer.Stop();}
   static bool IsTriggerRunning(HashSet<string> triggers){
+   if(triggers.Count==0)return false;
+   bool? match=Native.MatchRunningPath(triggers);
+   if(match.HasValue)return match.Value;
+   // Keep the managed fallback for unavailable or incomplete snapshots.
    var names=new HashSet<string>(triggers.Select(Path.GetFileNameWithoutExtension),StringComparer.OrdinalIgnoreCase);
    bool running=false;
    foreach(var p in Process.GetProcesses())using(p){if(running)continue;try{if(names.Contains(p.ProcessName)&&triggers.Contains(Native.ProcessPath(p.Id)))running=true;}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}}
@@ -223,13 +236,30 @@ namespace TrayLeaf {
    if(tray==null||exiting||!Setting("automationNotifyClose",true))return;
    try{tray.ShowBalloonTip(3500,UiLanguage.Text("轻羽归栈 · 自动化"),AutoCloseNotice(attempted,success,skipped,office),Forms.ToolTipIcon.Info);}catch(InvalidOperationException){}
   }
-  void NotifyOperation(bool restore,bool automated,int total,int succeeded){
+  // Linked attempts overlap the success/failure totals. A skipped, running or
+  // unselected target was not launched; dispatch alone is not confirmed success.
+  internal static string LinkedRestoreNotice(List<AppRow> rows){
+   if(rows==null)return null;
+   int ok=0,failed=0,linked=0;
+   foreach(var r in rows){
+    switch(r.ItemStatus){
+     case "started":ok++;break;
+     case "launchfailed":case "uncertain":failed++;break;
+     case "dispatched":break;
+     default:continue;
+    }
+    if(r.LinkedLaunch)linked++;
+   }
+   return linked==0?null:UiLanguage.Format("成功{0}，失败{1}，关联启动执行{2}",ok,failed,linked);
+  }
+  void NotifyOperation(bool restore,bool automated,int total,int succeeded,List<AppRow> results=null){
    if(tray==null||exiting)return;
    string key=automated?(restore?"automationNotifyRestore":"automationNotifyClose"):"notifyOperations";
    if(!Setting(key,automated))return;
    string title=automated?"轻羽归栈 · 自动化":"轻羽归栈";
-   string message=UiLanguage.Format(restore?"已执行恢复：共计 {0} 个应用程序，成功恢复 {1} 个":"已执行关闭：共计 {0} 个应用程序，成功关闭 {1} 个",total,succeeded);
-   if(restore&&automated&&total>succeeded)message+="\n"+UiLanguage.Text("已运行、仅发送请求或失败的项目不计入成功数");
+   string linked=restore?LinkedRestoreNotice(results):null;
+   string message=linked??UiLanguage.Format(restore?"已执行恢复：共计 {0} 个应用程序，成功恢复 {1} 个":"已执行关闭：共计 {0} 个应用程序，成功关闭 {1} 个",total,succeeded);
+   if(linked==null&&restore&&automated&&total>succeeded)message+="\n"+UiLanguage.Text("已运行、仅发送请求或失败的项目不计入成功数");
    try{tray.ShowBalloonTip(3500,UiLanguage.Text(title),message,Forms.ToolTipIcon.Info);}catch(InvalidOperationException){}
   }
  }

@@ -20,29 +20,17 @@ namespace TrayLeaf {
   void RefreshLiveRecognition(){if(!rescanAfterSettings||busy||demo)return;rescanAfterSettings=false;Refresh();}
   void UpdateLinkedSwitch(){var toggle=Get<CheckBox>("LinkProfilesInput");if(toggle==null)return;bool old=liveSaving;liveSaving=true;try{toggle.IsChecked=db.LinkedProfilesEnabled;}finally{liveSaving=old;}}
   void RefreshProfileLinks(){var host=Get<StackPanel>("ProfileLinksHost");if(host==null)return;host.Children.Clear();var closes=db.ListSets("profile_close");if(closes.Count==0){host.Children.Add(FeatureUi.Label("暂无关闭配置，可在当前程序页保存配置",true));return;}foreach(var close in closes){long id=close.Id;var grid=new Grid{Margin=new Thickness(0,12,0,8)};grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});var label=FeatureUi.Label(close.Name,false);label.Tag="UserText";label.VerticalAlignment=VerticalAlignment.Center;grid.Children.Add(label);var options=db.ListSets("profile_restore");var none=new SavedSet{Id=0,Kind="unlinked",Name="不关联"};options.Insert(0,none);var combo=new ComboBox{ItemsSource=options,ItemTemplate=w.Resources["SavedCollectionLabel"] as DataTemplate,Margin=new Thickness(12,0,0,0)};combo.SelectedItem=options.FirstOrDefault(x=>x.Id==db.LinkedRestoreProfile(id))??none;ConfigureProfileSelection(combo,delegate{var restore=combo.SelectedItem as SavedSet;if(restore==null)return;Guard(delegate{if(restore.Id==0)db.Execute("DELETE FROM profile_links WHERE close_id=?",id.ToString());else db.LinkProfiles(id,restore.Id);Status("配置关联已更新");});});Grid.SetColumn(combo,1);grid.Children.Add(combo);host.Children.Add(grid);}}
-  void HandleMainClose(object sender,CancelEventArgs e){if(exiting)return;e.Cancel=true;if(busy){Status("操作仍在进行中，完成后可退出；现在可最小化到托盘");w.Hide();return;}if(liveTimer!=null&&liveTimer.IsEnabled)SaveLiveSettings();bool minimize=Setting("closeWindowMinimize",true);if(Setting("closeWindowPrompt",true)){
+  void HandleMainClose(object sender,CancelEventArgs e){if(exiting)return;e.Cancel=true;if(busy){Status("操作仍在进行中，完成后可退出；现在可最小化到托盘");HideToTray();return;}if(liveTimer!=null&&liveTimer.IsEnabled)SaveLiveSettings();bool minimize=Setting("closeWindowMinimize",true);if(Setting("closeWindowPrompt",true)){
     var d=CloseWindowDialog.Build(w);var choice=(CloseWindowChoice)d.Tag;d.ShowDialog();if(!choice.Minimize.HasValue)return;minimize=choice.Minimize.Value;db.Set("closeWindowMinimize",minimize?"1":"0");if(choice.Suppress.IsChecked==true){db.Set("closeWindowPrompt","0");if(closePrompt!=null)closePrompt.IsChecked=false;}
-   }if(minimize)w.Hide();else{exiting=true;w.Dispatcher.BeginInvoke(new Action(Exit));}}
+   }if(minimize)HideToTray();else{exiting=true;w.Dispatcher.BeginInvoke(new Action(Exit));}}
   string gradientStop;bool syncingGradient;
   void SetupGradientEditor(){
-   SetupColorField();
    var slider=Get<Slider>("GradientTransparency");slider.Value=Number("gradientTransparency",9,0,80);
    var panels=Get<Slider>("PanelTransparency");panels.Value=Number("panelTransparency",12,0,100);
    gradientSaveTimer=new DispatcherTimer(DispatcherPriority.Background,w.Dispatcher){Interval=TimeSpan.FromMilliseconds(300)};
    gradientSaveTimer.Tick+=delegate{if(!Get<Border>("GradientMixer").IsMouseCaptureWithin&&!slider.IsMouseCaptureWithin&&!panels.IsMouseCaptureWithin)FlushGradientPreferences();};
    panels.ValueChanged+=delegate{UpdatePanelLayers(panels.Value);QueueGradientPreference("panelTransparency",panels.Value.ToString(CultureInfo.InvariantCulture));};
    slider.ValueChanged+=delegate{UpdateGradientCanvas();QueueGradientPreference("gradientTransparency",slider.Value.ToString(CultureInfo.InvariantCulture));};
-   foreach(string channel in new[]{"Red","Green","Blue"})Get<Slider>("Gradient"+channel).ValueChanged+=delegate{
-    if(syncingGradient||gradientStop==null)return;
-    Get<TextBox>(gradientStop).Text=String.Format("#{0:X2}{1:X2}{2:X2}",(int)Get<Slider>("GradientRed").Value,(int)Get<Slider>("GradientGreen").Value,(int)Get<Slider>("GradientBlue").Value);
-   };
-   var palette=Get<WrapPanel>("GradientPalette");
-   foreach(string hex in new[]{"#182433","#314D64","#256B63","#669786","#426D9A","#8277AA","#B87776","#D9B77C","#E6EBEF"}){
-    string value=hex;Color color;TryColor(value,out color);
-    var b=new Button{ToolTip=value,Margin=new Thickness(0,0,5,4),Padding=new Thickness(4),MinWidth=28,MinHeight=28,Content=new Border{Width=18,Height=18,CornerRadius=new CornerRadius(4),Background=new SolidColorBrush(color)}};
-    System.Windows.Automation.AutomationProperties.SetName(b,value);
-    b.Click+=delegate{if(gradientStop!=null)Get<TextBox>(gradientStop).Text=value;};palette.Children.Add(b);
-   }
    foreach(string name in new[]{"GradientStart","GradientEnd"}){
     string stop=name;var input=Get<TextBox>(stop);
     input.TextChanged+=delegate{Color valid;if(!TryColor(input.Text,out valid)){if(canvasRamp!=null)Status("渐变色号需为 #RRGGBB，输入完成后自动生效");return;}RenderGradientStop(stop);UpdateGradientCanvas();QueueGradientPreference(stop=="GradientStart"?"gradientStart":"gradientEnd",input.Text);};RenderGradientStop(stop);
@@ -63,7 +51,23 @@ namespace TrayLeaf {
    if(gradientStop!=stop)return;
    syncingGradient=true;try{Get<Slider>("GradientRed").Value=c.R;Get<Slider>("GradientGreen").Value=c.G;Get<Slider>("GradientBlue").Value=c.B;SyncColorField(c);}finally{syncingGradient=false;}
   }
+  void EnsureGradientMixer(){
+   var palette=Get<WrapPanel>("GradientPalette");
+   if(palette.Children.Count!=0)return;
+   SetupColorField();
+   foreach(string channel in new[]{"Red","Green","Blue"})Get<Slider>("Gradient"+channel).ValueChanged+=delegate{
+    if(syncingGradient||gradientStop==null)return;
+    Get<TextBox>(gradientStop).Text=String.Format("#{0:X2}{1:X2}{2:X2}",(int)Get<Slider>("GradientRed").Value,(int)Get<Slider>("GradientGreen").Value,(int)Get<Slider>("GradientBlue").Value);
+   };
+   foreach(string hex in new[]{"#182433","#314D64","#256B63","#669786","#426D9A","#8277AA","#B87776","#D9B77C","#E6EBEF"}){
+    string value=hex;Color color;TryColor(value,out color);
+    var b=new Button{ToolTip=value,Margin=new Thickness(0,0,5,4),Padding=new Thickness(4),MinWidth=28,MinHeight=28,Content=new Border{Width=18,Height=18,CornerRadius=new CornerRadius(4),Background=new SolidColorBrush(color)}};
+    System.Windows.Automation.AutomationProperties.SetName(b,value);
+    b.Click+=delegate{if(gradientStop!=null)Get<TextBox>(gradientStop).Text=value;};palette.Children.Add(b);
+   }
+  }
   void PickGradient(string input){
+   EnsureGradientMixer();
    FlushPalettePoint();gradientStop=gradientStop==input?null:input;
    Get<Border>("GradientMixer").Visibility=gradientStop==null?Visibility.Collapsed:Visibility.Visible;
    foreach(string stop in new[]{"GradientStart","GradientEnd"})Get<Button>(stop+"Pick").SetResourceReference(Control.BorderBrushProperty,gradientStop==stop?"Accent":"Line");
@@ -144,7 +148,7 @@ namespace TrayLeaf {
     double level=Get<Slider>("PanelTransparency").Value;
     for(int i=0;i<panelKeys.Length;i++){
      string key=panelKeys[i];var original=w.Resources[key] as SolidColorBrush;if(original==null||gradientMode&&(key=="Sidebar"||key=="Canvas"))continue;
-     Color tint=original.Color;tint.A=glass?(byte)(key=="AutomationBacking"?184:key=="Canvas"?30:key=="Sidebar"?55:key=="Surface"?78:70):PanelAlpha(i,level);
+     Color tint=original.Color;tint.A=glass?(byte)(key=="Canvas"?30:key=="Sidebar"?55:key=="Surface"||key=="AutomationBacking"?78:70):PanelAlpha(i,level);
      var brush=new SolidColorBrush(tint);if(glass)brush.Freeze();else panelLayers[i]=brush;w.Resources[key]=brush;
     }
    }

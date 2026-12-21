@@ -86,7 +86,7 @@ namespace TrayLeaf {
    Get<ComboBox>("ScanMode").SelectedIndex=Setting("allProcesses",false)?1:0;
    Get<ComboBox>("FontFamilyInput").SelectionChanged+=delegate{var f=Get<ComboBox>("FontFamilyInput").SelectedValue as string;if(f!=null)Get<TextBlock>("FontPreview").FontFamily=Appearance.Resolve(f);};
    Click("ResetFontButton",delegate{EnsureFonts();Get<ComboBox>("FontFamilyInput").SelectedValue=Appearance.DefaultFont;});
-   Click("NavCurrent",delegate{Navigate(0);});Click("NavRestore",delegate{if(!busy)ReloadHistory(0);Navigate(1);});Click("NavSettings",delegate{Navigate(2);});
+   Click("NavCurrent",delegate{Navigate(0);});Click("NavRestore",delegate{if(!busy&&!HoldingRestoreResults)ReloadHistory(0);Navigate(1);});Click("NavSettings",delegate{Navigate(2);});
    Click("RefreshButton",delegate{Refresh();});Click("AddButton",AddFile);Click("PickButton",PickWindow);
    Click("SelectNoneButton",delegate{foreach(var r in current.Where(Matches))r.Selected=false;});
    Click("CloseButton",delegate{CloseSelected();});Click("RestoreButton",delegate{RestoreSelected();});
@@ -98,7 +98,7 @@ namespace TrayLeaf {
    Get<TextBox>("CloseHotkeyInput").PreviewKeyDown+=delegate(object s,KeyEventArgs e){CaptureKey(s as TextBox,e,true);};
    Get<TextBox>("RestoreHotkeyInput").PreviewKeyDown+=delegate(object s,KeyEventArgs e){CaptureKey(s as TextBox,e,false);};
    w.Closing+=HandleMainClose;
-   w.StateChanged+=delegate{if(!demo&&w.WindowState==WindowState.Minimized&&Setting("minimizeTray",true))w.Hide();};
+   w.StateChanged+=delegate{if(!demo&&w.WindowState==WindowState.Minimized&&Setting("minimizeTray",true))HideToTray();};
    w.SourceInitialized+=delegate{handle=new WindowInteropHelper(w).Handle;source=HwndSource.FromHwnd(handle);source.AddHook(Hook);SingleInstanceActivation.Bind(handle);if(!demo)try{RegisterKeys(closeKey,restoreKey);}catch(Exception ex){Status("快捷键未启用："+ex.Message);w.Dispatcher.BeginInvoke(new Action(delegate{Error(ex);}));}};
    SetupModern();
    SetupCollections();Get<DataGrid>("ProcessGrid").PreviewMouseLeftButtonDown+=delegate(object sender,MouseButtonEventArgs e){var dep=e.OriginalSource as DependencyObject;var row=ItemsControl.ContainerFromElement(Get<DataGrid>("ProcessGrid"),dep) as DataGridRow;var item=row==null?null:row.Item as AppRow;if(item!=null&&item.Antivirus){e.Handled=true;Show();ModernDialog.Confirm(w,"杀毒类软件不支持关闭喵","无法关闭",false);}};
@@ -107,14 +107,18 @@ namespace TrayLeaf {
    app.DispatcherUnhandledException+=delegate(object s,DispatcherUnhandledExceptionEventArgs e){e.Handled=true;Error(e.Exception);};
    initializing=false;
    if(demo){FillDemo();w.Show();if(smokePath==null)return;var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(1000)};timer.Tick+=delegate{timer.Stop();try{w.UpdateLayout();var content=(FrameworkElement)w.Content;var bitmap=new RenderTargetBitmap((int)content.ActualWidth,(int)content.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(content);var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));using(var f=File.Create(smokePath))encoder.Save(f);}catch(Exception ex){File.WriteAllText(smokePath+".error.txt",ex.ToString());}exiting=true;w.Close();app.Shutdown();};timer.Start();return;}
-   ops.RecoverInterrupted();db.Prune();CreateTray();ApplyStartupVisibility(Environment.GetCommandLineArgs(),Get<CheckBox>("AutoStartInput").IsChecked==true);Refresh();ReloadHistory(0);CheckAutoUpdates();UpdateAutomationTimer();
+   ops.RecoverInterrupted();db.Prune();CreateTray();SetupForegroundRefresh();ApplyStartupVisibility(Environment.GetCommandLineArgs(),Get<CheckBox>("AutoStartInput").IsChecked==true);Refresh();ReloadHistory(0);CheckAutoUpdates();UpdateAutomationTimer();
   }
-  void ApplyStartupVisibility(string[] args,bool autoStartEnabled){if(StartupManager.ShouldLaunchHidden(args,autoStartEnabled,Setting("launchHidden",false))){new WindowInteropHelper(w).EnsureHandle();w.Hide();}else Show();}
-  void Show(){if(!w.IsVisible)w.Show();if(w.WindowState==WindowState.Minimized)w.WindowState=WindowState.Normal;w.Activate();if(handle!=IntPtr.Zero)Native.SetForegroundWindow(handle);}
+  void ApplyStartupVisibility(string[] args,bool autoStartEnabled){
+   ConfigureStartupRefresh(args,autoStartEnabled);
+   if(StartupManager.ShouldLaunchHidden(args,autoStartEnabled,Setting("launchHidden",false))){new WindowInteropHelper(w).EnsureHandle();HideToTray();}else Show();
+  }
+  void Show(){if(trayHide!=null)trayHide.Stop();if(!w.IsVisible)w.Show();if(w.WindowState==WindowState.Minimized)w.WindowState=beforeTray;w.Activate();if(handle!=IntPtr.Zero)Native.SetForegroundWindow(handle);}
   void EnsureFonts(){var combo=Get<ComboBox>("FontFamilyInput");if(combo.ItemsSource!=null)return;combo.ItemsSource=Appearance.InstalledFonts();combo.SelectedValue=w.FontFamily.Source;}
   void Navigate(int n){if(page!=n){pageVisit++;Text("StatusText","");closeProgressShown=false;restoreProgressShown=false;}
    if(associationPanel!=null)associationPanel.Visibility=n==4?Visibility.Visible:Visibility.Collapsed;
    ResetRunHistory();
+   if(n==AutomationPage)EnsureAutomationPage();
    Get<ScrollViewer>("AutomationPanel").Visibility=n==AutomationPage?Visibility.Visible:Visibility.Collapsed;
    Get<Border>("StatusBar").Visibility=StatusVisibility(n,Get<TextBlock>("StatusText").Text);
    if(n==2){EnsureFonts();UpdateHiddenCount();UpdateCustomCount();}page=n;UpdateCloseProgress();UpdateRestoreProgress();
@@ -142,13 +146,16 @@ namespace TrayLeaf {
   void AddTrayMenu(string title,Action action){var item=new MenuItem{Header=title};item.Click+=delegate{Guard(action);};trayMenu.Items.Add(item);}
   void Exit(){if(liveTimer!=null&&liveTimer.IsEnabled)SaveLiveSettings();if(busy){Status("请等待当前操作结束后退出");Show();return;}exiting=true;if(picker!=null)picker.Stop();if(handle!=IntPtr.Zero){Native.UnregisterHotKey(handle,1);Native.UnregisterHotKey(handle,2);}if(tray!=null){tray.Visible=false;if(trayMenu!=null)trayMenu.IsOpen=false;tray.Dispose();}if(trayIcon!=null)trayIcon.Dispose();w.Close();app.Shutdown();}
   void SetBusy(bool value){busy=value;
+   if(value){liveGeneration++;if(InTray&&samplingRows)backgroundDue=true;}
    // Keep tables, navigation, search and selection interactive; serialize commands that alter the operation's data set.
    foreach(string name in new[]{"SaveCloseProfileButton","EditCloseProfileButton","DeleteCloseProfileButton","SaveRestoreProfileButton","EditRestoreProfileButton","DeleteRestoreProfileButton","RefreshButton","AddButton","PickButton","CloseButton","RestoreButton","EditButton","EditRestoreButton","ForgetButton","ManageHiddenButton","ReloadHistoryButton","RefreshRestoreButton"})Get<Button>(name).IsEnabled=!value;
    Get<ComboBox>("ScanMode").IsEnabled=!value;Get<ComboBox>("BatchCombo").IsEnabled=!value;foreach(string c in new[]{"CloseHistoryCombo","CloseProfileCombo","RestoreProfileCombo"})Get<ComboBox>(c).IsEnabled=!value;if(!value&&rescanAfterSettings)w.Dispatcher.BeginInvoke(new Action(RefreshLiveRecognition));
+   if(!value&&statusRefreshRequested)w.Dispatcher.BeginInvoke(new Action(FlushStatusRefresh),DispatcherPriority.Background);
+   if(!value&&backgroundDue)w.Dispatcher.BeginInvoke(new Action(FlushDeferredLiveRows),DispatcherPriority.Background);
   }
   async void Refresh(){if(busy||demo)return;SetBusy(true);Status("正在识别程序与启动信息…");try{await Scan();}catch(Exception ex){Error(ex);}finally{SetBusy(false);}}
   internal Func<bool,bool,IEnumerable<string>,ScanResult> scanPrograms=ProcessService.Scan;
-  async Task Scan(){int visit=pageVisit;bool all=Get<ComboBox>("ScanMode").SelectedIndex==1;bool candidates=Setting("candidates",false);
+  async Task Scan(bool showStatus=true){int visit=pageVisit;bool all=Get<ComboBox>("ScanMode").SelectedIndex==1;bool candidates=Setting("candidates",false);
    var custom=db.Query("SELECT key FROM settings WHERE key LIKE 'custom:%' AND value='1'").Select(x=>x[0].Substring(7)).ToList();
    var result=await Task.Run(()=>{
     var snapshot=scanPrograms(all,candidates,custom);
@@ -161,11 +168,15 @@ namespace TrayLeaf {
    });
    // Read the latest UI choices after awaiting so edits made during scanning are retained.
    var latest=current.Where(r=>!String.IsNullOrWhiteSpace(r.Path)).GroupBy(r=>r.Path,StringComparer.OrdinalIgnoreCase).ToDictionary(g=>g.Key,g=>g.Last(),StringComparer.OrdinalIgnoreCase);
-   foreach(var row in result.Rows){db.ApplyName(row);AppRow old;if(latest.TryGetValue(row.Path??"",out old)){row.Selected=!row.Antivirus&&old.Selected;row.Admin=old.Admin;if(old.Args!=null)row.Args=old.Args;row.ClosePriority=old.ClosePriority;}Wire(row,false);}
+   foreach(var row in result.Rows){db.ApplyName(row);AppRow old;if(latest.TryGetValue(row.Path??"",out old)){row.Selected=!row.Antivirus&&old.Selected;row.Admin=old.Admin;if(old.Args!=null)row.Args=old.Args;row.ClosePriority=old.ClosePriority;
+     // The periodic discovery pass can add applications without moving the
+     // independent five-minute memory cadence for unchanged instances.
+     if(!showStatus&&row.Processes.Count>0&&row.Processes.Count==old.Processes.Count&&row.Processes.All(p=>old.Processes.Any(o=>o.Pid==p.Pid&&o.Started==p.Started)))row.MemoryMB=old.MemoryMB;
+    }Wire(row,false);}
    current=result.Rows;
    scanNote="刷新于 "+DateTime.Now.ToString("HH:mm:ss")+" · 按程序路径分组，同路径全部实例一并关闭";
    if(result.Candidates>0)scanNote+=" "+result.Candidates+" 个历史托盘候选"+(candidates?"已显示，默认不勾选":"未计入，可在设置中显示");
-   if(!String.IsNullOrWhiteSpace(result.Note))scanNote+=" "+result.Note;ApplyHistoryPins();Get<DataGrid>("ProcessGrid").ItemsSource=current;ApplyFilter();VisitStatus(visit,scanNote);
+   if(!String.IsNullOrWhiteSpace(result.Note))scanNote+=" "+result.Note;ApplyHistoryPins();Get<DataGrid>("ProcessGrid").ItemsSource=current;ApplyFilter();if(showStatus)VisitStatus(visit,scanNote);
   }
   void LoadIcon(AppRow row){db.ApplyName(row);ProgramPresentation.LoadIcon(row);}
   bool syncingPreferences;
@@ -185,8 +196,8 @@ namespace TrayLeaf {
   void Selection(){var picked=current.Where(x=>x.Selected).ToList();Text("SelectionText",picked.Count==0?"尚未选择程序":"已选 "+picked.Count+" 组 · 工作集约 "+picked.Sum(x=>x.MemoryMB).ToString("N0")+" MB");UpdateCloseProgress();}
   async void CloseSelected(){if(busy||demo)return;SetBusy(true);try{await CloseCore();}catch(Exception ex){Error(ex);}finally{SetBusy(false);}}
   async Task CloseCore(){
-   if(current.Any(x=>x.Selected&&x.State=="请刷新识别"))await Scan();
-   var rows=db.FilterVisible(current).Where(x=>x.Selected&&!x.Antivirus&&!Policy.IsAntivirus(x.ProcessName,x.Path)&&x.Processes.Count>0).ToList();if(rows.Count==0){Show();Navigate(0);Status("请先勾选正在运行的程序；未关闭任何程序");return;}
+   if(current.Any(x=>x.Selected&&(x.State=="请刷新识别"||x.NeedsIdentityRefresh)))await Scan();
+   var rows=db.FilterVisible(current).Where(x=>x.Selected&&x.Running!=false&&!x.Antivirus&&!Policy.IsAntivirus(x.ProcessName,x.Path)&&x.Processes.Count>0).ToList();if(rows.Count==0){Show();Navigate(0);Status("请先勾选正在运行的程序；未关闭任何程序");return;}
    var risks=rows.Where(r=>r.Risk&&ProcessService.DesktopPart(r,ProcessAccess.CurrentSession,r.ClassificationKnown)==null).ToList();
    string riskNotice=risks.Count==0?"":"\n\n包含系统 / 服务进程："+String.Join("、",risks.Select(x=>x.Name))+"\n关闭可能中断服务、导致黑屏、注销或系统崩溃";
    if(!AskClose("将关闭 "+rows.Count+" 个程序组（相同程序路径的全部实例）\n\n"+String.Join("\n",rows.Take(12).Select(x=>"• "+x.Name))+"\n\n请先保存工作,未保存的数据可能丢失！"+riskNotice+"\n\n恢复只会重新启动程序，不恢复文件、窗口或会话","确认关闭所选程序"))return;
@@ -206,15 +217,16 @@ namespace TrayLeaf {
     string result=await Task.Run(()=>automated?ops.CloseAutomatically(command,force):closeOperation(command,r=>{lock(promptGate)return (bool)w.Dispatcher.Invoke(new Func<bool>(()=>AskOptional(r.Name+" 属于系统 / 服务进程，退出请求后仍在运行\n强制结束可能中断服务、导致黑屏或系统崩溃，也可能丢失未保存数据；是否仍要强制结束？","确认强制关闭","confirmForce","ConfirmForceInput")));}));
     row.ItemStatus=command.ItemStatus;row.Error=command.Error;row.State=result;if(row.ItemStatus=="closed")row.Running=false;
    }finally{limiter.Release();SetCloseProgress(++finished,rows.Count,progressVisit);}}));}finally{limiter.Dispose();}
-   db.MapClosedForRestore(commands);if(!automated)PinClosedRows(rows);
+   var runningForRollover=db.PendingRolloverScheduled?await Task.Run(()=>ProcessService.RunningPaths()):null;
+   db.MapClosedForRestore(commands,runningForRollover);if(!automated)PinClosedRows(rows);
    int succeeded=commands.Count(r=>r.ItemStatus=="closed");CompleteClose(batch,succeeded,rows.Count,progressVisit);if(!automated)NotifyOperation(false,false,rows.Count,succeeded);return succeeded;
   }
   void ReloadHistory(long preferred){loading=true;try{var rows=db.Query("SELECT b.id,b.created,COUNT(i.id) FROM batches b LEFT JOIN items i ON b.id=i.batch GROUP BY b.id ORDER BY b.id DESC LIMIT 10");var batches=rows.Select(x=>new BatchInfo{Id=Int64.Parse(x[0]),Label=x[1]+"  ·  "+x[2]+" 项"}).ToList();var counts=db.Query("SELECT (SELECT count(*) FROM ("+Database.LatestPending+")), (SELECT count(*) FROM previous_restore)")[0];if(counts[1]!="0")batches.Insert(0,new BatchInfo{Id=BatchInfo.LastPending,Label=counts[1]});
    batches.Insert(0,new BatchInfo{Id=0,Label=counts[0]});var combo=Get<ComboBox>("BatchCombo");combo.ItemsSource=batches;combo.SelectedItem=batches.FirstOrDefault(x=>x.Id==preferred)??batches[0];}finally{loading=false;}LoadHistory();}
-  void LoadHistory(){activeRestoreProfile=0;var b=Get<ComboBox>("BatchCombo").SelectedItem as BatchInfo;history=b==null?new List<AppRow>():b.Id==0?ops.PendingHistory():b.Id==BatchInfo.LastPending?ops.LastPendingHistory():ops.History(b.Id);foreach(var r in history){LoadIcon(r);Wire(r,true);}Get<DataGrid>("RestoreGrid").ItemsSource=history;HistoryPresentation.ApplyOrder(Get<DataGrid>("RestoreGrid"));UpdateRestoreProgress();}
+  void LoadHistory(){CancelPendingRefresh();activeRestoreProfile=0;var b=Get<ComboBox>("BatchCombo").SelectedItem as BatchInfo;history=b==null?new List<AppRow>():b.Id==0?ops.PendingHistory():b.Id==BatchInfo.LastPending?ops.LastPendingHistory():ops.History(b.Id);foreach(var r in history){LoadIcon(r);Wire(r,true);}Get<DataGrid>("RestoreGrid").ItemsSource=history;HistoryPresentation.ApplyOrder(Get<DataGrid>("RestoreGrid"));UpdateRestoreProgress();}
   async void RestoreSelected(){if(busy||demo)return;SetBusy(true);try{await RestoreCore();}catch(Exception ex){Error(ex);}finally{SetBusy(false);}}
    async void RefreshRestore(){if(busy||demo)return;SetBusy(true);try{await RefreshRestoreCore();}catch(Exception ex){Error(ex);}finally{SetBusy(false);}}
-   async Task RefreshRestoreCore(){int visit=pageVisit;var rows=history.ToList();Status("正在检查恢复列表中的程序状态…");var running=await Task.Run(()=>ProcessService.RunningPaths());ops.RefreshStatuses(rows,running);int active=rows.Count(r=>r.Running==true);VisitStatus(visit,"已刷新 "+rows.Count+" 项："+active+" 项运行中，"+(rows.Count-active)+" 项未运行；可勾选未运行的程序启动");}
+   async Task RefreshRestoreCore(){if(HoldingRestoreResults)ReloadHistory(0);int visit=pageVisit;var rows=history.ToList();Status("正在检查恢复列表中的程序状态…");var running=await Task.Run(()=>ProcessService.RunningPaths());ops.RefreshStatuses(rows,running);int active=rows.Count(r=>r.Running==true);VisitStatus(visit,"已刷新 "+rows.Count+" 项："+active+" 项运行中，"+(rows.Count-active)+" 项未运行；可勾选未运行的程序启动");}
    async Task RestoreCore(){var rows=history.Where(x=>x.Selected&&x.CanRestore).ToList();if(rows.Count==0){Show();Navigate(1);Status("请在恢复列表中勾选要开启的程序，或刷新状态后重新选择");return;}await RestoreRows(rows,false);}
   async Task RestoreRows(List<AppRow> rows,bool automated){
    if(automated){await ExecuteRestoreRows(rows,true);return;}
@@ -230,7 +242,10 @@ namespace TrayLeaf {
     // Include apps the user already restarted outside TrayLeaf. Unobservable files
     // handed to their shell association retain the existing "request sent" semantics.
     var nowRunning=db.Query("SELECT 1 FROM pending_restore LIMIT 1").Count==0?new HashSet<string>(StringComparer.OrdinalIgnoreCase):await Task.Run(()=>ProcessService.RunningPaths());
-    bool rotated=ops.ResolvePending(rows,nowRunning);db.Prune();if(rotated)ReloadHistory(0);var failed=rows.Where(r=>r.ItemStatus=="launchfailed"||r.ItemStatus=="uncertain").ToList();int sent=rows.Count(r=>r.ItemStatus=="dispatched"),started=rows.Count(r=>r.ItemStatus=="started"),already=rows.Count(r=>r.ItemStatus=="skipped");VisitStatus(visit,"共计 "+rows.Count+" 个程序，启动成功 "+started+" 个"+(sent>0?"，成功发送请求 "+sent+" 个（由系统关联程序打开）":"")+(already>0?"，已在运行 "+already+" 个":"")+(failed.Count>0?"；未启动成功："+String.Join("、",failed.Select(r=>r.Name)):"；已完成启动状态检查"));FinishRestoreProgress(rows.Count-failed.Count,rows.Count,visit);NotifyOperation(true,automated,rows.Count,started);ScheduleRestoreRefresh();
+    ops.ResolvePending(rows,nowRunning);db.Prune();
+    if(automated)ShowAutomatedResults(rows);
+    SchedulePendingRefresh();
+    var failed=rows.Where(r=>r.ItemStatus=="launchfailed"||r.ItemStatus=="uncertain").ToList();int sent=rows.Count(r=>r.ItemStatus=="dispatched"),started=rows.Count(r=>r.ItemStatus=="started"),already=rows.Count(r=>r.ItemStatus=="skipped");VisitStatus(visit,"共计 "+rows.Count+" 个程序，启动成功 "+started+" 个"+(sent>0?"，成功发送请求 "+sent+" 个（由系统关联程序打开）":"")+(already>0?"，已在运行 "+already+" 个":"")+(failed.Count>0?"；未启动成功："+String.Join("、",failed.Select(r=>r.Name)):"；已完成启动状态检查"));FinishRestoreProgress(rows.Count-failed.Count,rows.Count,visit);NotifyOperation(true,automated,rows.Count,started,rows);ScheduleRestoreRefresh();
    }
   bool ViewingLastPending(){var selected=Get<ComboBox>("BatchCombo").SelectedItem as BatchInfo;return selected!=null&&selected.Id==BatchInfo.LastPending;}
   async void HotkeyAction(bool restore){if(busy||demo)return;SetBusy(true);try{if(restore){if(!ViewingLastPending()&&!history.Any(x=>x.ItemStatus=="configured"))ReloadHistory(0);Navigate(1);await RestoreCore();}else{await Scan();await CloseCore();}}catch(Exception ex){Error(ex);}finally{SetBusy(false);}}

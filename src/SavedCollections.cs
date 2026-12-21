@@ -9,7 +9,9 @@ namespace TrayLeaf {
  }
  public sealed partial class Database {
   void InitializeCollections(){lock(gate){Execute("BEGIN IMMEDIATE");try{
-   if(!Query("PRAGMA table_info(items)").Any(x=>x[1]=="chosen")){
+   var fields=Query("PRAGMA table_info(items)");
+   if(!fields.Any(x=>x[1]=="linked"))Execute("ALTER TABLE items ADD COLUMN linked INTEGER NOT NULL DEFAULT 0");
+   if(!fields.Any(x=>x[1]=="chosen")){
     Execute("ALTER TABLE items ADD COLUMN chosen TEXT NOT NULL DEFAULT '1'");
     Execute("UPDATE items SET chosen=COALESCE((SELECT value FROM settings WHERE key='restore:'||items.id),'1')");
    }
@@ -51,7 +53,16 @@ namespace TrayLeaf {
    }catch{Execute("ROLLBACK");throw;}}
   }
   public List<SavedSet> ListSets(string kind){return Query("SELECT s.id,s.kind,s.name,s.created,SUM(CASE WHEN e.id IS NOT NULL AND (s.kind LIKE 'history_%' OR e.chosen=1) THEN 1 ELSE 0 END) FROM saved_sets s LEFT JOIN saved_entries e ON s.id=e.set_id WHERE s.kind=? GROUP BY s.id ORDER BY s.id DESC",kind).Select(x=>new SavedSet{Id=Int64.Parse(x[0]),Kind=x[1],Name=x[2],Created=x[3],Count=Int32.Parse(x[4])}).ToList();}
-  public List<AppRow> LoadSet(long id){return Query("SELECT name,path,args,admin,chosen,state FROM saved_entries WHERE set_id=? ORDER BY id",id.ToString()).Select(x=>new AppRow{Name=x[0],Path=x[1],ProcessName=Path.GetFileName(x[1]),Args=x[2],Admin=x[3]=="1",Selected=x[4]=="1",ItemStatus=x[5],ArgsKnown=true}).ToList();}
+  public List<AppRow> LoadSet(long id){
+   var rows=Query("SELECT name,path,args,admin,chosen,state FROM saved_entries WHERE set_id=? ORDER BY id",id.ToString()).Select(x=>new AppRow{Name=x[0],Path=x[1],ProcessName=Path.GetFileName(x[1]),Args=x[2],Admin=x[3]=="1",Selected=x[4]=="1",ItemStatus=x[5],ArgsKnown=true}).ToList();
+   // Auto-synced profiles may already contain the destination, not the source.
+   // An independently saved profile pointing to that same path is not a link.
+   if(LinkedProfilesEnabled){
+    var linked=Query("SELECT r.target FROM profile_links l JOIN saved_entries e ON e.set_id=l.close_id JOIN launch_rules r ON r.source=e.path WHERE l.restore_id=? AND l.auto_sync='1' AND e.chosen='1' AND r.enabled='1'",id.ToString());
+    foreach(var row in rows)row.LinkedLaunch=linked.Any(x=>String.Equals(x[0],row.Path,StringComparison.OrdinalIgnoreCase));
+   }
+   return rows;
+  }
   public void DeleteProfile(string kind,long id){Kind(kind);Execute("DELETE FROM saved_sets WHERE id=? AND kind=?",id.ToString(),"profile_"+kind);}
   public void RememberLaunch(AppRow row){if(String.IsNullOrWhiteSpace(row.Path))return;lock(gate){Execute("BEGIN IMMEDIATE");try{
    Execute("INSERT OR IGNORE INTO managed(path,name,args,admin,chosen) VALUES(?,?,?,?,?)",row.Path,row.Name??Path.GetFileNameWithoutExtension(row.Path),row.Args,row.Admin?"1":"0","0");

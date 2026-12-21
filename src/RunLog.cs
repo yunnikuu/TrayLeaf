@@ -64,7 +64,14 @@ namespace TrayLeaf {
    host.Visibility=Visibility.Collapsed;Get<DataGrid>("RunDetailGrid").ItemsSource=null;
    Get<StackPanel>("RunIndex").Children.Clear();Get<StackPanel>("RunHistoryTools").Children.Clear();inRunDetail=false;
   }
-  void ShowRunHistory(){db.PruneRunHistory();historyPages.Clear();historyScope="auto";Get<ScrollViewer>("AutomationPanel").Visibility=Visibility.Collapsed;Get<Grid>("RunHistoryPanel").Visibility=Visibility.Visible;BuildRunIndex();}
+  void ShowRunHistory(bool fromCurrent){
+   if(fromCurrent)Status("");
+   db.PruneRunHistory();historyPages.Clear();historyScope=fromCurrent?"manual":"auto";
+   Get<Grid>("CurrentPanel").Visibility=Visibility.Collapsed;
+   Get<TextBlock>("PageSubtitle").Visibility=Visibility.Collapsed;
+   Get<ScrollViewer>("AutomationPanel").Visibility=Visibility.Collapsed;
+   Get<Grid>("RunHistoryPanel").Visibility=Visibility.Visible;BuildRunIndex();
+  }
   void ShowIndexContent(){
    inRunDetail=false;Text("PageTitle",historyScope=="legacy"?"旧版记录":historyScope=="manual"?"手动记录":"执行历史");
    Get<Grid>("RunDetail").Visibility=Visibility.Collapsed;Get<DataGrid>("RunDetailGrid").ItemsSource=null;
@@ -72,6 +79,7 @@ namespace TrayLeaf {
   }
   void BackFromRunHistory(){
    if(inRunDetail){ShowIndexContent();return;}
+   if(page==0){Navigate(0);return;}
    if(historyScope!="auto"){historyScope="auto";BuildRunIndex();return;}
    Navigate(AutomationPage);
   }

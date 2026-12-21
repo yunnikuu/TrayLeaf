@@ -19,20 +19,28 @@ namespace TrayLeaf {
   public void SaveAssociation(AppRow source,AppRow target,bool enabled){if(String.IsNullOrWhiteSpace(source.Path)||String.IsNullOrWhiteSpace(target.Path)||!Path.IsPathRooted(source.Path)||!Path.IsPathRooted(target.Path))throw new ArgumentException("关联路径无效");if(target.Args.Length>30000||target.Args.IndexOf('\0')>=0)throw new ArgumentException("启动参数无效");lock(gate){Execute("BEGIN IMMEDIATE");try{Execute("INSERT OR REPLACE INTO launch_rules(source,source_name,target,target_name,args,admin,enabled) VALUES(?,?,?,?,?,?,?)",source.Path,source.OriginalName??source.Name,target.Path,target.OriginalName??target.Name,target.Args,target.Admin?"1":"0",enabled?"1":"0");ResyncLinksCore();Execute("COMMIT");}catch{Execute("ROLLBACK");throw;}}}
   public void SetAssociationEnabled(string path,bool enabled){lock(gate){Execute("BEGIN IMMEDIATE");try{Execute("UPDATE launch_rules SET enabled=? WHERE source=?",enabled?"1":"0",path);ResyncLinksCore();Execute("COMMIT");}catch{Execute("ROLLBACK");throw;}}}
   public void DeleteAssociation(string path){lock(gate){Execute("BEGIN IMMEDIATE");try{Execute("DELETE FROM launch_rules WHERE source=?",path);ResyncLinksCore();Execute("COMMIT");}catch{Execute("ROLLBACK");throw;}}}
-  public AppRow RestoreTarget(AppRow source){var result=ProgramPresentation.Copy(source);var rule=Associations().FirstOrDefault(x=>x.Enabled&&String.Equals(x.Source.Path,source.Path,StringComparison.OrdinalIgnoreCase));if(rule!=null){result=ProgramPresentation.Copy(rule.Target);result.Selected=source.Selected;result.ArgsKnown=true;}ApplyName(result);return result;}
-  public void MapClosedForRestore(IEnumerable<AppRow> rows){lock(gate){Execute("BEGIN IMMEDIATE");try{
+  public AppRow RestoreTarget(AppRow source){var result=ProgramPresentation.Copy(source);var rule=Associations().FirstOrDefault(x=>x.Enabled&&String.Equals(x.Source.Path,source.Path,StringComparison.OrdinalIgnoreCase));if(rule!=null){result=ProgramPresentation.Copy(rule.Target);result.Selected=source.Selected;result.ArgsKnown=true;result.LinkedLaunch=true;}ApplyName(result);return result;}
+  public void MapClosedForRestore(IEnumerable<AppRow> rows){MapClosedForRestore(rows,null);}
+  internal void MapClosedForRestore(IEnumerable<AppRow> rows,HashSet<string> running){lock(gate){Execute("BEGIN IMMEDIATE");try{
+   if(rollPendingAtNextClose)RollPendingBeforeClose(running);
    bool linked=LinkedProfilesEnabled;
    foreach(var source in rows.Where(x=>x.ItemStatus=="closed")){
     var row=linked?RestoreTarget(source):ProgramPresentation.Copy(source);
-    Execute("UPDATE items SET name=?,path=?,args=?,admin=? WHERE id=?",row.Name,row.Path,row.Args,row.Admin?"1":"0",source.ItemId.ToString());AddPendingRestore(source.Path,source.ItemId);
+    Execute("UPDATE items SET name=?,path=?,args=?,admin=?,linked=? WHERE id=?",row.Name,row.Path,row.Args,row.Admin?"1":"0",row.LinkedLaunch?"1":"0",source.ItemId.ToString());AddPendingRestore(source.Path,source.ItemId);RemovePreviousPendingPath(row.Path);
    }
-   Execute("COMMIT");
+   Execute("COMMIT");rollPendingAtNextClose=false;
   }catch{Execute("ROLLBACK");throw;}}}
   internal List<AppRow> AutomationRestoreRows(long restoreId,IEnumerable<string> closedPaths){
    var sources=new HashSet<string>(closedPaths,StringComparer.OrdinalIgnoreCase);
    var rows=LoadSet(restoreId).Where(r=>r.Selected);
-   if(LinkedProfilesEnabled)rows=rows.Select(r=>sources.Contains(r.Path)?RestoreTarget(r):r);
-   return rows.GroupBy(r=>r.Path,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).ToList();
+   if(LinkedProfilesEnabled){
+    var targets=new HashSet<string>(Associations().Where(a=>a.Enabled&&sources.Contains(a.Source.Path)).Select(a=>a.Target.Path),StringComparer.OrdinalIgnoreCase);
+    rows=rows.Select(r=>{
+     if(r.LinkedLaunch){r.LinkedLaunch=targets.Contains(r.Path);return r;}
+     return sources.Contains(r.Path)?RestoreTarget(r):r;
+    });
+   }
+   return rows.GroupBy(r=>r.Path,StringComparer.OrdinalIgnoreCase).Select(g=>g.OrderByDescending(r=>r.LinkedLaunch).First()).ToList();
   }
   public long LinkedRestoreProfile(long close){var q=Query("SELECT restore_id FROM profile_links WHERE close_id=?",close.ToString());return q.Count==0?0:long.Parse(q[0][0]);}
   public void LinkProfiles(long close,long restore){if(!ListSets("profile_close").Any(x=>x.Id==close)||!ListSets("profile_restore").Any(x=>x.Id==restore))throw new ArgumentException("配置不存在");Execute("INSERT OR REPLACE INTO profile_links(close_id,restore_id,auto_sync) VALUES(?,?,'0')",close.ToString(),restore.ToString());}

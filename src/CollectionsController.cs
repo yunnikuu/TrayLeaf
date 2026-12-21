@@ -64,7 +64,7 @@ namespace TrayLeaf {
   }
   void ApplyProfile(string kind){if(busy)return;var set=Get<ComboBox>(kind=="close"?"CloseProfileCombo":"RestoreProfileCombo").SelectedItem as SavedSet;if(set==null){Status("先选择一个配置");return;}
    var rows=db.LoadSet(set.Id);if(kind=="close"){ApplyCloseRows(rows,"关闭配置");activeCloseProfile=set.Id;return;}
-   activeRestoreProfile=set.Id;
+   CancelPendingRefresh();activeRestoreProfile=set.Id;
    loading=true;try{Get<ComboBox>("BatchCombo").SelectedItem=null;}finally{loading=false;}
    history=rows;foreach(var r in history){r.ClosePriority=r.Selected?1:0;r.ItemId=0;r.ItemStatus="configured";r.State="未运行 / 可启动";LoadIcon(r);Wire(r,true);}
    Get<DataGrid>("RestoreGrid").ItemsSource=history;HistoryPresentation.ApplyOrder(Get<DataGrid>("RestoreGrid"));UpdateRestoreProgress();Status(UiLanguage.Format("已应用恢复配置“{0}”；勾选项将在点击“开启所选程序”时启动",set.Name));

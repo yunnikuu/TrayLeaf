@@ -34,7 +34,13 @@ namespace TrayLeaf {
    bool Visible {get{return Window.IsVisible&&Window.WindowState!=WindowState.Minimized;}}
    bool Moving {get{return Stopwatch.GetTimestamp()-moved<Stopwatch.Frequency/3;}}
    void Pace(){var interval=TimeSpan.FromMilliseconds(FrameInterval(Window.IsActive,unchanged,Moving));if(timer.Interval!=interval)timer.Interval=interval;}
-   void Wake(){if(stopped)return;if(Visible){Pace();timer.Start();Request(true);}else{geometry++;timer.Stop();}}
+   void Wake(){if(stopped)return;if(Visible){Pace();timer.Start();Request(true);}else{geometry++;timer.Stop();ReleaseHiddenFrame();}}
+   void ReleaseHiddenFrame(){
+    // Only the UI completion can retire a buffer still owned by a capture worker.
+    if(lastImage!=null){lastImage=null;Restore(Window);}
+    if(!pending)buffer.Dispose();
+    unchanged=0;
+   }
    void Tick(object sender,EventArgs e){Request(false);}void Moved(object sender,EventArgs e){moved=Stopwatch.GetTimestamp();unchanged=0;Pace();if(pending)refresh=true;else Request(false);}void Sized(object sender,SizeChangedEventArgs e){geometry++;Moved(sender,e);}void VisibilityChanged(object sender,DependencyPropertyChangedEventArgs e){Wake();}void StateChanged(object sender,EventArgs e){Wake();}void Closed(object sender,EventArgs e){Stop();sessions.Remove(this);}
    internal void Stop(){if(stopped)return;stopped=true;geometry++;timer.Stop();Window.Closed-=Closed;Window.LocationChanged-=Moved;Window.SizeChanged-=Sized;Window.IsVisibleChanged-=VisibilityChanged;Window.StateChanged-=StateChanged;lastImage=null;if(!pending)buffer.Dispose();}
    internal void Request(bool force){
@@ -47,7 +53,8 @@ namespace TrayLeaf {
      if(Window.Dispatcher.HasShutdownStarted){buffer.Dispose();return;}
      Window.Dispatcher.BeginInvoke(new Action(delegate{
       pending=false;if(stopped){buffer.Dispose();return;}
-      if(!Visible||stamp!=geometry){buffer.Valid=false;if(Visible)Request(true);return;}
+      if(!Visible){ReleaseHiddenFrame();return;}
+      if(stamp!=geometry){buffer.Valid=false;Request(true);return;}
       var result=task.Status==TaskStatus.RanToCompletion?task.Result:null;
       if(task.IsFaulted){var observed=task.Exception;}
       if(result!=null){unchanged=result.Changed?0:unchanged+1;if(result.Image!=null)lastImage=result.Image;

@@ -14,7 +14,17 @@ namespace TrayLeaf {
  internal static string Exe {get{return Assembly.GetExecutingAssembly().Location;}}
  internal static bool PreferAdmin {get{using(var k=Registry.CurrentUser.OpenSubKey(Preferences))return Convert.ToString(k==null?"1":k.GetValue("RunAsAdmin","1"))!="0";}}
  internal static bool Enabled {get{return HasRunEntry||TaskEnabled;}}
- internal static bool TaskEnabled {get{object service=null,folder=null,task=null;try{service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));dynamic scheduler=service;scheduler.Connect();folder=scheduler.GetFolder("\\");dynamic f=folder;task=f.GetTask(TaskName);return ((dynamic)task).Enabled;}catch{return false;}finally{Release(task);Release(folder);Release(service);}}}
+ // Read-only startup checks do not need a runtime C# binding cache.
+ internal static bool TaskEnabled {get{
+  object service=null,folder=null,task=null;
+  try{
+   service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+   service.GetType().InvokeMember("Connect",BindingFlags.InvokeMethod,null,service,null);
+   folder=service.GetType().InvokeMember("GetFolder",BindingFlags.InvokeMethod,null,service,new object[]{"\\"});
+   task=folder.GetType().InvokeMember("GetTask",BindingFlags.InvokeMethod,null,folder,new object[]{TaskName});
+   return (bool)task.GetType().InvokeMember("Enabled",BindingFlags.GetProperty,null,task,null);
+  }catch{return false;}finally{Release(task);Release(folder);Release(service);}
+ }}
  static void Release(object o){if(o!=null&&Marshal.IsComObject(o))Marshal.FinalReleaseComObject(o);}
  internal static string Quote(string arg){var result=new System.Text.StringBuilder("\"");int slash=0;foreach(char c in arg??""){if(c=='\\'){slash++;continue;}if(c=='\"'){result.Append('\\',slash*2+1);result.Append(c);slash=0;continue;}result.Append('\\',slash);slash=0;result.Append(c);}result.Append('\\',slash*2);return result.Append('"').ToString();}
  internal static string CommandLine(string[] args){return String.Join(" ",args.Select(Quote));}
