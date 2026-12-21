@@ -19,6 +19,8 @@
   ],
   "test_files": [
     "AppearanceTests.cs",
+    "ReleaseNoticeStartupTests.cs",
+    "test-release-notice-startup.ps1",
     "CloseWindowLayoutTests.cs",
     "ControlledFixture.cs",
     "DesktopShortcutTests.cpp",
@@ -108,46 +110,15 @@
     "run-ui-tests.ps1"
   ],
   "release_changes": {
-    "base_version": "1.2.0",
-    "commit_title": "Protect work apps and improve operation history in v1.2.5",
-    "commit_title_zh": "v1.2.5：保护办公应用，优化执行历史",
+    "base_version": "1.2.5",
+    "commit_title": "Refresh both lists every 2 seconds outside the tray and improve restore handling in v1.2.6",
+    "commit_title_zh": "v1.2.6：两份程序列表全局每 2 秒更新，收进托盘后每 5 分钟更新，优化待恢复逻辑",
     "changes": [
-      {
-        "path": "app.manifest",
-        "kind": "file",
-        "status": "modified",
-        "change": "Update the Windows application identity to 1.2.5.",
-        "change_zh": "将 Windows 应用版本标识更新为 1.2.5。"
-      },
-      {
-        "path": "installer",
-        "kind": "directory",
-        "status": "modified",
-        "change": "Set MSI product and release versions to 1.2.5; keep the upgrade identity.",
-        "change_zh": "将 MSI 产品与发布版本更新为 1.2.5，沿用升级标识。"
-      },
-      {
-        "path": "src",
-        "kind": "directory",
-        "status": "modified",
-        "change": "Improve automation readability with a theme-aware translucent panel, protect work apps and require consent for force close. Group and expire history, scope pending restores to the current session, retain one previous remainder, add panel transparency controls and streamline gradient picking.",
-        "change_zh": "自动化页面新增随主题变化的半透明面板，保护办公应用并改进强制关闭确认；历史分栏分页、支持保留期限。待恢复列表仅累计本次启动的关闭操作，剩余项目单独保留一次。面板透明度可调，渐变取色更流畅。"
-      },
-      {
-        "path": "tests",
-        "kind": "directory",
-        "status": "modified",
-        "change": "Verify automation panel coverage, readability and transparency, restore-session boundaries, operation history, consent, work-app protection and gradient updates.",
-        "change_zh": "验证自动化面板覆盖范围、文字对比度与透明度；覆盖恢复会话边界、历史导航、授权确认、办公类保护和渐变更新。"
-      },
-      {
-        "path": "source-export.json",
-        "kind": "file",
-        "status": "modified",
-        "change": "Update bilingual top-level commit notes for this release.",
-        "change_zh": "更新本版中英双语顶层提交说明。"
-      }
+      {"path":"app.manifest","kind":"file","status":"modified","change":"Bump the Windows assembly identity to 1.2.6.","change_zh":"将 Windows 程序标识升级为 1.2.6。"},
+      {"path":"installer","kind":"directory","status":"modified","change":"Set MSI product version, release identity, and package description to 1.2.6 without changing the upgrade identity.","change_zh":"将 MSI 产品版本、发布标识与安装包说明更新为 1.2.6，保留升级标识。"},
+      {"path":"src","kind":"directory","status":"modified","change":"Refresh both lists from a single snapshot every 2 seconds, or every 5 minutes in the tray. Keep memory sampling at 5 minutes and full discovery at 3 minutes in the foreground. Reduce tray resource use, reconcile late exits, improve restore notifications, defer pending rollover until the next close, deduplicate linked targets, lighten the glass panel and exit Wallpaper Engine gracefully.","change_zh":"两份列表共用一次进程快照，平时每 2 秒更新，收进托盘后每 5 分钟更新。内存每 5 分钟采样，主窗口持续在前台时每 3 分钟完整识别一次。优化托盘资源占用、延迟退出判定和恢复通知；待恢复项到下次关闭才归类，关联目标去重；减淡毛玻璃面板，Wallpaper Engine 仅尝试正常退出。"},
+      {"path":"tests","kind":"directory","status":"modified","change":"Cover inactive, minimized, hidden-start and tray transitions, cross-page updates, restore result retention, memory cadence, deferred scans, pending rollover, duplicate targets, glass readability and graceful Wallpaper Engine exit.","change_zh":"覆盖失焦、任务栏最小化、静默启动、收进和唤回托盘、跨页更新、恢复结果保留、内存采样、忙碌补刷、待恢复归类、关联去重、毛玻璃可读性及 Wallpaper Engine 正常退出。"},
+      {"path":"source-export.json","kind":"file","status":"modified","change":"Record bilingual top-level release changes for 1.2.6.","change_zh":"记录 v1.2.6 中英双语顶层提交说明。"}
     ]
   }
 }
-
