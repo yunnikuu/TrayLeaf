@@ -49,6 +49,23 @@ class AppearanceTests {
    foreach(int dpi in new[]{96,144,192,288}){var content=(FrameworkElement)w.Content;int width=(int)Math.Ceiling(content.ActualWidth*dpi/96.0),height=(int)Math.Ceiling(content.ActualHeight*dpi/96.0);var bmp=new RenderTargetBitmap(width,height,dpi,dpi,PixelFormats.Pbgra32);bmp.Render(content);string path=Path.Combine(dir,"settings-"+dpi+"dpi.png");var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bmp));using(var file=File.Create(path))encoder.Save(file);Check("render-"+dpi+"dpi",new FileInfo(path).Length>10000&&bmp.PixelWidth==width);Console.WriteLine("OBSERVED synthetic-render dpi="+dpi+" pixels="+width+"x"+height+" logical="+content.ActualWidth+"x"+content.ActualHeight);}
    w.Width=960;w.Height=640;Idle(w);sc.ScrollToBottom();Idle(w);Check("minimum-window-keeps-scroll-without-obsolete-save-button",sc.VerticalOffset>=0&&Get<Button>(w,"SaveSettingsButton")==null&&sc.VerticalScrollBarVisibility==ScrollBarVisibility.Hidden);
   }
+  Click(w,"NavCurrent");Get<ComboBox>(w,"LanguageInput").SelectedIndex=2;Idle(w);
+  var grid=Get<DataGrid>(w,"ProcessGrid");var source=grid.Columns.Single(col=>col.SortMemberPath=="Source");
+  foreach(int percent in new[]{100,150}){
+   Get<Slider>(w,"FontScaleInput").Value=percent;Idle(w);
+   var label=new TextBlock{Text="Notification area",FontFamily=w.FontFamily,FontSize=w.FontSize};
+   label.Measure(new Size(Double.PositiveInfinity,Double.PositiveInfinity));
+   Check("english-source-cell-"+percent,source.ActualWidth>=label.DesiredSize.Width+18);
+  }
+  w.MinHeight=440;w.MinWidth=640;w.Width=878;w.Height=440;Idle(w);
+  foreach(string name in new[]{"NavAbout","NavSettings","NavAutomation","CloseButton","SaveCloseProfileButton","PickButton"}){
+   var b=Get<Button>(w,name);var end=b.TranslatePoint(new Point(b.ActualWidth,b.ActualHeight),w);
+   Check("compact-"+name,b.IsVisible&&b.ActualWidth>0&&end.X<=w.ActualWidth+1&&end.Y<=w.ActualHeight+1);
+  }
+  Check("compact-reserves-grid-row",grid.ActualHeight>grid.MinRowHeight+35);
+  Click(w,"NavRestore");Idle(w);Check("compact-restore-actions",Get<ComboBox>(w,"RestoreProfileCombo").ActualWidth>90&&Get<Button>(w,"RestoreButton").ActualHeight>20);
+  Get<Slider>(w,"FontScaleInput").Value=100;Get<ComboBox>(w,"LanguageInput").SelectedIndex=0;Click(w,"NavCurrent");w.Width=1240;w.Height=820;Idle(w);
+  Check("full-layout-restored",grid.ActualHeight>300&&Get<FrameworkElement>(w,"SharedPageHeading").IsVisible&&source.MinWidth<120);
   w.Hide();}
  }catch(Exception ex){failed++;Console.Error.WriteLine(ex);}finally{app.Shutdown();}
  Console.WriteLine("OBSERVED UI-demo-only; no-process-termination; no-global-hotkeys; synthetic-DPI-not-hardware-multimonitor");Console.WriteLine("RESULT passed="+passed+" failed="+failed);return failed==0?0:1;}
