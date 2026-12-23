@@ -18,9 +18,6 @@ namespace TrayLeaf {
   void SetupInteraction095(){
    Click("ResetSelectionButton",ResetSelection);
    SetupRecording(Get<TextBox>("CloseHotkeyInput"),true);SetupRecording(Get<TextBox>("RestoreHotkeyInput"),false);
-   var toolbar=Get<Grid>("SearchToolbar");var commands=Get<StackPanel>("SearchCommands");var search=Get<Grid>("SearchField");
-   Action arrange=delegate{commands.Measure(new Size(Double.PositiveInfinity,Double.PositiveInfinity));bool wrap=toolbar.ActualWidth<commands.DesiredSize.Width+220;Grid.SetRow(commands,wrap?1:0);Grid.SetColumn(commands,wrap?0:1);Grid.SetColumnSpan(commands,wrap?2:1);Grid.SetColumnSpan(search,wrap?2:1);commands.HorizontalAlignment=HorizontalAlignment.Right;search.Margin=wrap?new Thickness(0,0,0,8):new Thickness(0,0,18,0);};
-   toolbar.SizeChanged+=delegate{arrange();};System.ComponentModel.DependencyPropertyDescriptor.FromProperty(Control.FontSizeProperty,typeof(Window)).AddValueChanged(w,delegate{w.Dispatcher.BeginInvoke(arrange);});
   }
   void ResetSelection(){
    activeCloseProfile=0;
