@@ -190,6 +190,34 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int){
 #include <shlwapi.h>
 #include "DesktopPlacement.h"
 #include "DesktopShortcut.h"
+struct DesktopWorkAreas { HWND view; RECT client; std::vector<RECT> areas; };
+static BOOL CALLBACK CollectDesktopWorkArea(HMONITOR monitor,HDC,LPRECT,LPARAM data){
+ auto& layout=*reinterpret_cast<DesktopWorkAreas*>(data);
+ MONITORINFO info={sizeof(info)};
+ if(!GetMonitorInfoW(monitor,&info))return TRUE;
+ POINT a={info.rcWork.left,info.rcWork.top},b={info.rcWork.right,info.rcWork.bottom};
+ if(!ScreenToClient(layout.view,&a)||!ScreenToClient(layout.view,&b))return TRUE;
+ RECT local={a.x,a.y,b.x,b.y},visible={};
+ if(IntersectRect(&visible,&layout.client,&local)){
+  try{layout.areas.push_back(visible);}catch(...){return FALSE;}
+ }
+ return TRUE;
+}
+static bool DesktopWorkAreaPosition(HWND handle,const std::vector<POINT>& points,POINT spacing,bool hasOld,POINT old,POINT& desired){
+ DesktopWorkAreas layout={};layout.view=handle;
+ // MSI can be DPI-virtualized. Match the desktop view just for the coordinate conversion.
+ typedef HANDLE (WINAPI *SetContext)(HANDLE);
+ typedef HANDLE (WINAPI *GetContext)(HWND);
+ HMODULE user=GetModuleHandleW(L"user32.dll");
+ auto setContext=reinterpret_cast<SetContext>(GetProcAddress(user,"SetThreadDpiAwarenessContext"));
+ auto getContext=reinterpret_cast<GetContext>(GetProcAddress(user,"GetWindowDpiAwarenessContext"));
+ HANDLE before=setContext&&getContext?setContext(getContext(handle)):NULL;
+ bool ok=GetClientRect(handle,&layout.client)&&EnumDisplayMonitors(NULL,NULL,CollectDesktopWorkArea,reinterpret_cast<LPARAM>(&layout));
+ if(before)setContext(before);
+ if(!ok)return false;
+ std::sort(layout.areas.begin(),layout.areas.end(),[](const RECT& a,const RECT& b){return a.left!=b.left?a.left<b.left:a.top<b.top;});
+ return DesktopChoosePosition(points,spacing,layout.areas,hasOld,old,false,desired);
+}
 static UINT DesktopShortcutOperation(MSIHANDLE session,bool capture){
  HRESULT init=CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);bool uninit=SUCCEEDED(init);
  std::wstring wanted,dir=Property(session,L"INSTALLFOLDER"),exe;bool saved=false,existed=false;HRESULT failure=S_OK;
@@ -209,11 +237,14 @@ static UINT DesktopShortcutOperation(MSIHANDLE session,bool capture){
  if(ours)positionValid=SUCCEEDED(folderView->GetItemPosition(item,&old));else if(SUCCEEDED(folderView->GetItemPosition(item,&p)))points.push_back(p);
  CoTaskMemFree(item);item=NULL;}
  if(capture){MsiSetPropertyW(session,L"TRAYLEAF_DESKTOP_EXISTS",existed?L"1":L"0");if(positionValid){MsiSetPropertyW(session,L"TRAYLEAF_DESKTOP_X",std::to_wstring(old.x).c_str());MsiSetPropertyW(session,L"TRAYLEAF_DESKTOP_Y",std::to_wstring(old.y).c_str());}throw S_FALSE;}
- POINT desired=old;bool place=positionValid;
- if(!Property(session,L"TRAYLEAF_DESKTOP_X").empty()){desired={_wtol(Property(session,L"TRAYLEAF_DESKTOP_X").c_str()),_wtol(Property(session,L"TRAYLEAF_DESKTOP_Y").c_str())};place=true;}
- else if(!existed){POINT spacing;HWND handle=NULL;RECT client={};if(SUCCEEDED(folderView->GetSpacing(&spacing))&&SUCCEEDED(view->GetWindow(&handle))&&GetClientRect(handle,&client))place=DesktopTailPosition(points,spacing,client.right,client.bottom,desired);}
- // User-selected automatic arrangement owns ordering; do not change that preference.
- if(flags&FWF_AUTOARRANGE)place=false;
+ POINT desired={},spacing={};HWND handle=NULL;bool place=false;
+ const auto x=Property(session,L"TRAYLEAF_DESKTOP_X"),y=Property(session,L"TRAYLEAF_DESKTOP_Y");
+ if(!x.empty()&&!y.empty()){old={_wtol(x.c_str()),_wtol(y.c_str())};positionValid=true;}
+ // Check captured coordinates again after upgrade: the taskbar, displays or occupants may have changed.
+ // Do not reposition unknown existing links or override the user's automatic arrangement.
+ if(!(flags&FWF_AUTOARRANGE)&&(positionValid||!existed)&&SUCCEEDED(folderView->GetSpacing(&spacing))&&
+    SUCCEEDED(view->GetWindow(&handle))&&handle)
+  place=DesktopWorkAreaPosition(handle,points,spacing,positionValid,old,desired);
  // Legacy positioning is optional; a missing Explorer interface cannot prevent creation.
  if(!existed)view->QueryInterface(IID_PPV_ARGS(&legacy));
  bool ok=DesktopPublishAtomically([&](bool enabled){return SUCCEEDED(folderView->SetRedraw(enabled?TRUE:FALSE));},[&](){

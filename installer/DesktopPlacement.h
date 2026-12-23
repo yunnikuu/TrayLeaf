@@ -2,19 +2,47 @@
 #include <windows.h>
 #include <vector>
 #include <algorithm>
-inline bool DesktopTailPosition(const std::vector<POINT>& items,POINT spacing,LONG width,LONG height,POINT& next){
- if(spacing.x<=0||spacing.y<=0||width<spacing.x||height<spacing.y)return false;
- LONG firstY=spacing.y/2,firstX=spacing.x/2;
- if(items.empty()){next={firstX,firstY};return true;}
- POINT last=items.front();for(const auto& p:items){firstY=(std::min)(firstY,p.y);if(p.x>last.x||(p.x==last.x&&p.y>last.y))last=p;}
- next=last;next.y+=spacing.y;if(next.y+spacing.y/2>height){next.x+=spacing.x;next.y=firstY;}
- if(next.x+spacing.x/2>width||next.x<0||next.y<0)return false;
- for(const auto& p:items)if(abs(p.x-next.x)<spacing.x/2&&abs(p.y-next.y)<spacing.y/2)return false;return true;
-}
+#include <map>
+#define TRAYLEAF_GRID_PLACEMENT 1
 
-// Existing shortcuts never enter the tail-placement branch, even if coordinate capture failed.
-enum class DesktopPlacementMode { Keep, Restore, Tail };
-static DesktopPlacementMode DesktopPlacementPolicy(bool existed,bool hasPosition,bool autoArrange){return autoArrange?DesktopPlacementMode::Keep:existed?(hasPosition?DesktopPlacementMode::Restore:DesktopPlacementMode::Keep):DesktopPlacementMode::Tail;}
+// Coordinates are in Explorer's desktop view, not the virtual screen bounding box.
+// Infer the grid inset from the most common alignment, not from a stray icon.
+inline LONG DesktopGridInset(const std::vector<POINT>& items,const RECT& work,LONG step,bool horizontal){
+ std::map<LONG,size_t> votes;
+ for(const auto& p:items){
+  if(p.x<work.left||p.x>=work.right||p.y<work.top||p.y>=work.bottom)continue;
+  LONG offset=horizontal?p.x-work.left:p.y-work.top;
+  ++votes[offset%step];
+ }
+ LONG best=0;size_t frequency=0;
+ for(const auto& entry:votes)if(entry.second>frequency){frequency=entry.second;best=entry.first;}
+ return best;
+}
+inline bool DesktopCellFree(const std::vector<POINT>& items,POINT step,const RECT& work,POINT p){
+ if(p.x<work.left||p.y<work.top||p.x>work.right-step.x||p.y>work.bottom-step.y)return false;
+ for(const auto& other:items){
+  // Also protect manually positioned icons between grid lines.
+  LONGLONG dx=(LONGLONG)other.x-p.x,dy=(LONGLONG)other.y-p.y;
+  if(dx>-step.x&&dx<step.x&&dy>-step.y&&dy<step.y)return false;
+ }
+ return true;
+}
+inline bool DesktopChoosePosition(const std::vector<POINT>& items,POINT step,const std::vector<RECT>& areas,
+                                  bool hasPrevious,POINT previous,bool autoArrange,POINT& next){
+ if(autoArrange||step.x<=0||step.y<=0)return false;
+ if(hasPrevious)for(const auto& work:areas)if(DesktopCellFree(items,step,work,previous)){next=previous;return true;}
+ // Fill a column from the top before going right. Only complete cells are eligible.
+ for(const auto& work:areas){
+  LONG left=work.left+DesktopGridInset(items,work,step.x,true);
+  LONG top=work.top+DesktopGridInset(items,work,step.y,false);
+  for(LONG x=left;x<=work.right-step.x;x+=step.x){
+   for(LONG y=top;y<=work.bottom-step.y;y+=step.y){
+    POINT p={x,y};if(DesktopCellFree(items,step,work,p)){next=p;return true;}
+   }
+  }
+ }
+ return false; // Let Explorer handle a full desktop. Never rearrange other shortcuts.
+}
 
 // Placement and repaint are best effort. A saved shortcut must survive either failure.
 template<class Redraw,class Publish,class Position>
